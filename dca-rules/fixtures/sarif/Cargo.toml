@@ -1,0 +1,8 @@
+# Never built: the SARIF writer reads it — one violation, one rule switched off, experimental rules off.
+[workspace]
+resolver = "3"
+members = ["alpha-domain"]
+
+[workspace.metadata.dca]
+disabled = ["DCA-STR-001"]
+sarif-path = "out/rules.sarif"

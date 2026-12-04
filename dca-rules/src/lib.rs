@@ -9,6 +9,9 @@
 //! ```ignore
 //! dca_rules::dca_tests!();
 //! ```
+//!
+//! Beside them it adds `dca_rules_sarif`, which runs every rule of the catalogue once and writes the
+//! run as SARIF 2.1.0 to `target/dca/rules.sarif` (see [`write_sarif`]).
 
 #![forbid(unsafe_code)]
 
@@ -18,9 +21,12 @@
 pub mod model;
 #[doc(hidden)]
 pub mod rules;
+mod sarif;
 
 use std::path::Path;
 use std::sync::OnceLock;
+
+pub use sarif::{RuleRun, RuleState, run_all, sarif_document, write_sarif};
 
 pub use model::{Layer, Target, UseCaseGrouping, Workspace};
 
@@ -33,6 +39,10 @@ pub struct Violation {
     pub location: String,
     /// What is wrong, and what to do instead.
     pub message: String,
+    /// The file the finding is in, where it belongs to one: a source file or a crate's manifest.
+    pub file: Option<std::path::PathBuf>,
+    /// The line in `file`, where the suite knows it.
+    pub line: Option<usize>,
 }
 
 impl std::fmt::Display for Violation {
@@ -53,6 +63,10 @@ pub struct CatalogueEntry {
     pub status: String,
     /// `released`, or `experimental` for a rule that runs only where it is switched on.
     pub maturity: String,
+    /// The rule set it belongs to: `layered`, `hexagonal`, `tactical`, …
+    pub set: String,
+    /// Why the rule exists.
+    pub rationale: String,
 }
 
 const RULES_JSON: &str = include_str!("../rules.json");
@@ -72,6 +86,8 @@ pub fn catalogue() -> &'static [CatalogueEntry] {
                 title: r["title"].as_str().unwrap_or_default().to_string(),
                 status: r["status"].as_str().unwrap_or("enforced").to_string(),
                 maturity: r["maturity"].as_str().unwrap_or("released").to_string(),
+                set: r["set"].as_str().unwrap_or_default().to_string(),
+                rationale: r["rationale"].as_str().unwrap_or_default().to_string(),
             })
             .collect()
     })

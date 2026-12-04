@@ -52,6 +52,13 @@ macro_rules! define_rules {
                         $d crate::assert_rule(env!("CARGO_MANIFEST_DIR"), $id);
                     }
                 )*
+
+                /// Runs every rule of the catalogue once and writes the run as SARIF; it fails
+                /// only when the workspace cannot be read or the file cannot be written.
+                #[test]
+                fn dca_rules_sarif() {
+                    $d crate::write_sarif(env!("CARGO_MANIFEST_DIR"));
+                }
             };
         }
     };
@@ -228,10 +235,13 @@ pub(crate) fn at(
     d: usize,
     message: impl Into<String>,
 ) -> Violation {
+    let decl = &ws.decls[d];
     Violation {
         rule,
         location: ws.where_decl(d),
         message: message.into(),
+        file: Some(ws.modules[decl.module].file.clone()),
+        line: (decl.line > 0).then_some(decl.line),
     }
 }
 
@@ -247,6 +257,8 @@ pub(crate) fn at_line(
         rule,
         location: ws.where_in(m, name, line),
         message: message.into(),
+        file: Some(ws.modules[m].file.clone()),
+        line: (line > 0).then_some(line),
     }
 }
 

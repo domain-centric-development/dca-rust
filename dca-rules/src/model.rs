@@ -310,6 +310,13 @@ pub struct Config {
     pub modules: Modules,
     /// The name suffixes the suite selects by (Java's `with…Suffix`).
     pub suffixes: Suffixes,
+    /// `sarif`: whether the run is written as SARIF; on by default.
+    pub sarif: bool,
+    /// `sarif-path`: where the SARIF file goes; relative to the workspace directory.
+    pub sarif_path: Option<String>,
+    /// `sarif-root`: the project root SARIF paths are relative to; relative to the workspace
+    /// directory.
+    pub sarif_root: Option<String>,
 }
 
 /// How the use cases of an application crate are grouped (`use-case-grouping`).
@@ -508,6 +515,23 @@ impl Config {
                 factory: name("factory-suffix", "Factory")?,
                 specification: name("specification-suffix", "Specification")?,
             },
+            sarif: match v.get("sarif") {
+                None => true,
+                Some(serde_json::Value::Bool(b)) => *b,
+                Some(x) => {
+                    return Err(format!(
+                        "[workspace.metadata.dca] sarif = {x} is no boolean; write true or false"
+                    ));
+                }
+            },
+            sarif_path: v
+                .get("sarif-path")
+                .and_then(|x| x.as_str())
+                .map(str::to_string),
+            sarif_root: v
+                .get("sarif-root")
+                .and_then(|x| x.as_str())
+                .map(str::to_string),
         };
         if config.modules.incoming == config.modules.outgoing {
             return Err(format!(
@@ -622,6 +646,9 @@ fn role_closure(name: &str) -> Vec<String> {
 #[derive(Debug)]
 pub struct Workspace {
     pub root: PathBuf,
+    /// Cargo's target directory for the workspace (`CARGO_TARGET_DIR` and `build.target-dir`
+    /// respected).
+    pub target_dir: PathBuf,
     pub crates: Vec<Crate>,
     pub modules: Vec<Module>,
     pub decls: Vec<Decl>,
@@ -658,6 +685,7 @@ impl Workspace {
         )?;
         let mut ws = Workspace {
             root: md.workspace_root.clone().into_std_path_buf(),
+            target_dir: md.target_directory.clone().into_std_path_buf(),
             crates: vec![],
             modules: vec![],
             decls: vec![],

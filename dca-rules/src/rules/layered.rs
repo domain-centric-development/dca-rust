@@ -106,14 +106,15 @@ pub(super) fn lay_008(ws: &Workspace) -> Vec<Violation> {
     {
         for dep in c.deps.iter().filter(|d| d.normal) {
             if configured.contains(&dep.package.replace('-', "_")) {
-                out.push(Violation {
-                    rule: "DCA-LAY-008",
-                    location: super::graph::crate_location(ws, c),
-                    message: format!(
+                out.push(super::graph::at_crate(
+                    ws,
+                    "DCA-LAY-008",
+                    c,
+                    format!(
                         "the application depends on `{}`, a persistence crate; it reaches storage through output ports",
                         dep.package
                     ),
-                });
+                ));
             }
         }
     }

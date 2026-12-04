@@ -721,14 +721,15 @@ pub(super) fn use_023(ws: &Workspace) -> Vec<Violation> {
         .into_iter()
         .map(|(d, others)| {
             let home = use_case_of(ws.decls[d].module).map(|h| name(&h)).unwrap_or_default();
-            Violation {
-                rule: "DCA-USE-023",
-                location: ws.where_decl(d),
-                message: format!(
+            super::at(
+                ws,
+                "DCA-USE-023",
+                d,
+                format!(
                     "the output port is declared in the use case module {home} and used by {}; a port used by several use cases belongs in the shared module",
                     others.into_iter().collect::<Vec<_>>().join(", ")
                 ),
-            }
+            )
         })
         .collect()
 }

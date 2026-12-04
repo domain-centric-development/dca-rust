@@ -6,6 +6,33 @@
 use crate::Violation;
 use crate::model::{Crate, Layer, Workspace};
 
+/// A violation that belongs to a crate: its manifest is the file, without a line.
+pub(crate) fn at_crate(
+    ws: &Workspace,
+    rule: &'static str,
+    c: &Crate,
+    message: String,
+) -> Violation {
+    Violation {
+        rule,
+        location: crate_location(ws, c),
+        message,
+        file: Some(c.manifest_dir.join("Cargo.toml")),
+        line: None,
+    }
+}
+
+/// A violation that belongs to the workspace as a whole and to no file.
+fn at_workspace(rule: &'static str, message: String) -> Violation {
+    Violation {
+        rule,
+        location: "workspace".into(),
+        message,
+        file: None,
+        line: None,
+    }
+}
+
 pub(crate) fn crate_location(ws: &Workspace, c: &Crate) -> String {
     let manifest = c.manifest_dir.join("Cargo.toml");
     let rel = manifest.strip_prefix(&ws.root).unwrap_or(&manifest);
@@ -24,11 +51,7 @@ fn forbidden_deps(
         for dep in c.deps.iter().filter(|d| d.normal) {
             let Some(k) = ws.dep_crate(dep) else { continue };
             if let Some(msg) = forbidden(c, &ws.crates[k]) {
-                out.push(Violation {
-                    rule,
-                    location: crate_location(ws, c),
-                    message: msg,
-                });
+                out.push(at_crate(ws, rule, c, msg));
             }
         }
     }
@@ -111,14 +134,15 @@ pub(super) fn oni_002(ws: &Workspace) -> Vec<Violation> {
                     && (to.shared_kernel || (to.context.is_some() && to.context == c.context))
             });
             if !allowed && !domain_alongside {
-                out.push(Violation {
-                    rule: "DCA-ONI-002",
-                    location: crate_location(ws, c),
-                    message: format!(
+                out.push(at_crate(
+                    ws,
+                    "DCA-ONI-002",
+                    c,
+                    format!(
                         "the domain depends on `{}`; allowed are the building blocks, the shared kernel's domain and [workspace.metadata.dca] domain-allowed-crates",
                         dep.package
                     ),
-                });
+                ));
             }
         }
     }
@@ -248,12 +272,10 @@ pub(super) fn str_011(ws: &Workspace) -> Vec<Violation> {
     if ws.crates.iter().any(|c| c.context.is_some()) || !holds_production_code(ws) {
         vec![]
     } else {
-        vec![Violation {
-            rule: "DCA-STR-011",
-            location: "workspace".into(),
-            message: "no crate declares a bounded context; set context in [package.metadata.dca]"
-                .into(),
-        }]
+        vec![at_workspace(
+            "DCA-STR-011",
+            "no crate declares a bounded context; set context in [package.metadata.dca]".into(),
+        )]
     }
 }
 
@@ -262,11 +284,10 @@ pub(super) fn str_012(ws: &Workspace) -> Vec<Violation> {
     if ws.crates.iter().any(|c| c.layer.is_some()) || !holds_production_code(ws) {
         vec![]
     } else {
-        vec![Violation {
-            rule: "DCA-STR-012",
-            location: "workspace".into(),
-            message: "no crate declares a layer; set layer in [package.metadata.dca]".into(),
-        }]
+        vec![at_workspace(
+            "DCA-STR-012",
+            "no crate declares a layer; set layer in [package.metadata.dca]".into(),
+        )]
     }
 }
 
@@ -286,11 +307,10 @@ pub(super) fn str_001(ws: &Workspace) -> Vec<Violation> {
                 .filter(|c| c.context.as_deref() == Some(ctx.as_str()))
                 .map(named)
                 .collect();
-            Violation {
-                rule: "DCA-STR-001",
-                location: "workspace".into(),
-                message: format!("context `{ctx}`: {}", crates.join(", ")),
-            }
+            at_workspace(
+                "DCA-STR-001",
+                format!("context `{ctx}`: {}", crates.join(", ")),
+            )
         })
         .collect();
     let kernel: Vec<String> = ws
@@ -300,11 +320,10 @@ pub(super) fn str_001(ws: &Workspace) -> Vec<Violation> {
         .map(named)
         .collect();
     if !kernel.is_empty() {
-        out.push(Violation {
-            rule: "DCA-STR-001",
-            location: "workspace".into(),
-            message: format!("shared kernel: {}", kernel.join(", ")),
-        });
+        out.push(at_workspace(
+            "DCA-STR-001",
+            format!("shared kernel: {}", kernel.join(", ")),
+        ));
     }
     out
 }

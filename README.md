@@ -220,6 +220,22 @@ A violation fails its test with one line per finding, the rule id first:
 [DCA-TAC-003] orders_domain::order::Order (crates/orders-domain/src/order/mod.rs:12): field `customer` holds `Customer`, which carries the role AggregateRoot; reference another aggregate by its id
 ```
 
+Beside the rule tests, `dca_tests!()` adds `dca_rules_sarif`: it runs every rule of the catalogue once and writes
+the run as SARIF 2.1.0 to `target/dca/rules.sarif` in the workspace (Cargo's target directory, so
+`CARGO_TARGET_DIR` is respected) — on a green run too. `tool.driver.rules` lists every catalogue rule with
+`properties.set`, `maturity`, `status` and `state` (`enabled`, `disabled`, `experimental-off`, `not-applicable`);
+each violation is one result with its rule id, the file relative to the project root and the line where the suite
+knows it. A violation does not fail this test; the rule's own test does.
+
+```toml
+[workspace.metadata.dca]
+sarif = true                           # false writes nothing
+sarif-path = "target/dca/rules.sarif"  # relative to the workspace directory
+sarif-root = "."                       # paths in the file are relative to it; default: nearest .git, else the workspace
+```
+
+`DCA_SARIF` (a path, or `off`) and `DCA_SARIF_ROOT` in the environment beat the table.
+
 Experimental rules run only where `[workspace.metadata.dca] experimental` names them (`"all"` for every one).
 The same table configures what a rule selects by, framework crates only as presets: `routers` (`axum`,
 `actix-web`, `rocket`; none by default — the handler rules then select nothing), `transaction-types`,

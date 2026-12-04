@@ -1268,3 +1268,130 @@ fn the_crate_root_is_the_model_level_by_default() {
     assert!(named("DCA-TAC-033").is_empty());
     assert!(named("DCA-TAC-034").is_empty());
 }
+
+// --- SARIF ----------------------------------------------------------------------------------------
+
+fn sarif_of(name: &str) -> serde_json::Value {
+    let ws = fixture(name);
+    let doc = dca_rules::sarif_document(&dca_rules::run_all(&ws), &ws.root, true);
+    for key in ["$schema", "version", "runs"] {
+        assert!(doc.get(key).is_some(), "SARIF lacks {key}");
+    }
+    assert_eq!(doc["version"], "2.1.0");
+    assert_eq!(doc["runs"].as_array().unwrap().len(), 1);
+    let run = &doc["runs"][0];
+    let driver = &run["tool"]["driver"];
+    assert_eq!(driver["name"], "dca-rust");
+    assert!(driver["version"].is_string());
+    let rules = driver["rules"].as_array().unwrap();
+    assert_eq!(
+        rules.len(),
+        dca_rules::catalogue().len(),
+        "every catalogue rule listed"
+    );
+    for r in rules {
+        for key in ["set", "maturity", "status", "state"] {
+            assert!(r["properties"][key].is_string(), "{} lacks {key}", r["id"]);
+        }
+        assert!(r["shortDescription"]["text"].is_string());
+        assert!(r["defaultConfiguration"]["enabled"].is_boolean());
+    }
+    assert!(
+        run["originalUriBaseIds"]["PROJECTROOT"]["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("file:///")
+    );
+    assert_eq!(run["invocations"][0]["executionSuccessful"], true);
+    doc
+}
+
+fn descriptor<'a>(doc: &'a serde_json::Value, id: &str) -> (usize, &'a serde_json::Value) {
+    doc["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r["id"] == id)
+        .unwrap()
+}
+
+#[test]
+fn sarif_carries_a_violation_with_id_relative_path_and_line() {
+    let doc = sarif_of("sarif");
+    let results = doc["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{results:#?}");
+    let r = &results[0];
+    let (index, _) = descriptor(&doc, "DCA-ONI-003");
+    assert_eq!(r["ruleId"], "DCA-ONI-003");
+    assert_eq!(r["ruleIndex"], index);
+    assert_eq!(r["level"], "error");
+    assert!(!r["message"]["text"].as_str().unwrap().starts_with('['));
+    let loc = &r["locations"][0]["physicalLocation"];
+    assert_eq!(loc["artifactLocation"]["uri"], "alpha-domain/src/lib.rs");
+    assert_eq!(loc["artifactLocation"]["uriBaseId"], "PROJECTROOT");
+    assert_eq!(loc["region"]["startLine"], 5);
+}
+
+#[test]
+fn sarif_lists_disabled_and_experimental_off_rules_with_their_state() {
+    let doc = sarif_of("sarif");
+    let (i, disabled) = descriptor(&doc, "DCA-STR-001");
+    assert_eq!(disabled["properties"]["state"], "disabled");
+    let (j, experimental) = descriptor(&doc, "DCA-TAC-028");
+    assert_eq!(experimental["properties"]["state"], "experimental-off");
+    assert_eq!(experimental["defaultConfiguration"]["enabled"], false);
+    assert_eq!(
+        descriptor(&doc, "DCA-ONI-003").1["properties"]["state"],
+        "enabled"
+    );
+    let overrides = doc["runs"][0]["invocations"][0]["ruleConfigurationOverrides"]
+        .as_array()
+        .unwrap();
+    assert!(
+        overrides
+            .iter()
+            .any(|o| o["descriptor"]["index"] == i && o["configuration"]["enabled"] == false)
+    );
+    assert!(!overrides.iter().any(|o| o["descriptor"]["index"] == j));
+    let na = dca_rules::catalogue()
+        .iter()
+        .find(|e| e.status == "n/a")
+        .unwrap();
+    assert_eq!(
+        descriptor(&doc, &na.id).1["properties"]["state"],
+        "not-applicable"
+    );
+}
+
+#[test]
+fn sarif_of_a_green_run_lists_the_rules_and_no_failing_result() {
+    let doc = sarif_of("conforming");
+    // Only the inventories list what the workspace declares, as notes of informational rules.
+    for r in doc["runs"][0]["results"].as_array().unwrap() {
+        assert!(
+            INVENTORIES.contains(&r["ruleId"].as_str().unwrap()),
+            "{r:#}"
+        );
+        assert_eq!(r["level"], "note");
+    }
+    let (_, r) = descriptor(&doc, "DCA-TAC-028");
+    assert_eq!(r["properties"]["state"], "enabled");
+}
+
+#[test]
+fn sarif_is_written_to_the_configured_path() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/sarif");
+    let out = dir.join("out/rules.sarif");
+    let _ = std::fs::remove_file(&out);
+    let written = dca_rules::write_sarif(dir.to_str().unwrap()).expect("writing is on");
+    assert_eq!(written, out);
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    // The root is the nearest directory with `.git`: the repository, above the fixture.
+    assert_eq!(
+        doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "dca-rules/fixtures/sarif/alpha-domain/src/lib.rs"
+    );
+    std::fs::remove_dir_all(dir.join("out")).unwrap();
+}

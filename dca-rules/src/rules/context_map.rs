@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::at_line;
-use super::graph::crate_location;
 use crate::Violation;
 use crate::model::{Crate, Layer, Workspace};
 
@@ -15,11 +14,7 @@ const STATUSES: &[&str] = &["implemented", "planned"];
 const INTERACTIONS: &[&str] = &["outbound", "inbound"];
 
 fn at_crate(ws: &Workspace, rule: &'static str, c: &Crate, message: String) -> Violation {
-    Violation {
-        rule,
-        location: crate_location(ws, c),
-        message,
-    }
+    super::graph::at_crate(ws, rule, c, message)
 }
 
 /// Each context with its declaring crate.
