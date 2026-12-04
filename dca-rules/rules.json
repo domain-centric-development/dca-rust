@@ -590,6 +590,22 @@
       "implemented": true
     },
     {
+      "set": "hexagonal",
+      "id": "DCA-HEX-022",
+      "title": "Output ports whose methods split into groups of disjoint callers are two ports",
+      "rationale": "An output port is one conversation the application holds with the outside - one aggregate's persistence or one external capability. When its methods fall into groups that no use case calls together, the callers never share a method: each group changes for its own callers, every adapter implements both, and every caller depends on methods it does not use. The size of the port is not the signal; the callers are",
+      "selects": "Every trait of the workspace that carries the output-port role, with the method calls made on it from the bodies of the methods of the use cases - types with the input-port role in an application crate, their inherent and trait impls, closures and async blocks inside them included. A call is seen on a parameter, a written-out local or a field of self whose type, through generic arguments and the bounds of the type and its impl blocks, names the trait, and on what an accessor of the transaction unit hands out. A local bound by a straight-line let to a port (let things = unit.things();, let repo = &self.things;) counts as that port in its block and the blocks inside, until a later let of the same name shadows it; bindings of if let, while let, match arms, closure parameters and for loops are not followed, and inside their scope they suspend an alias of the same name. Calls from adapters, tests and free functions are not selected. Layers are read from crates with a layer (one crate per layer); in the two-crate form - a context crate without a layer whose layers are top-level modules - this rule reads no layer.",
+      "checks": "The methods the trait declares, linked when one use case calls both, form at most one connected group. A port with one calling use case passes; a method no use case calls is in no group; a port only adapters or tests call selects nothing. A method of a supertrait is not counted. Whether the one group is one purpose, and whether the port mirrors one implementation, is not checked - that is for the review.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
       "set": "tactical",
       "id": "DCA-TAC-001",
       "title": "Aggregate Roots must implement AggregateRoot<T, ID>",

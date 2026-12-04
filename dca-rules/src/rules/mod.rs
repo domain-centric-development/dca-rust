@@ -88,6 +88,7 @@ define_rules! { $;
     dca_hex_019 => "DCA-HEX-019" => hexagonal::hex_019,
     dca_hex_020 => "DCA-HEX-020" => hexagonal::hex_020,
     dca_hex_021 => "DCA-HEX-021" => hexagonal::hex_021,
+    dca_hex_022 => "DCA-HEX-022" => hexagonal::hex_022,
     dca_tac_001 => "DCA-TAC-001" => tactical::tac_001,
     dca_tac_002 => "DCA-TAC-002" => tactical::tac_002,
     dca_tac_003 => "DCA-TAC-003" => tactical::tac_003,

@@ -792,6 +792,137 @@ pub(super) fn hex_021(ws: &Workspace) -> Vec<Violation> {
     out
 }
 
+// --- one output port, one group of callers ---------------------------------------------------------
+
+/// DCA-HEX-022 (experimental): the methods of an output port, linked when one use case calls both,
+/// form at most one connected group - callers that share no method mean two ports. A method no use
+/// case calls is in no group; a port only adapters or tests call selects nothing.
+pub(super) fn hex_022(ws: &Workspace) -> Vec<Violation> {
+    use std::collections::{BTreeMap, BTreeSet};
+    struct Calls<'a> {
+        receivers: &'a super::Receivers,
+        methods: &'a BTreeSet<String>,
+        found: BTreeSet<String>,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Calls<'_> {
+        fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+            let name = mc.method.to_string();
+            if self.methods.contains(&name) && self.receivers.named_by(&mc.receiver).is_some() {
+                self.found.insert(name);
+            }
+            syn::visit::visit_expr_method_call(self, mc);
+        }
+    }
+    let ports: Vec<usize> = ws.traits_with_role("OutputPort").collect();
+    let use_cases: BTreeSet<usize> = super::use_cases(ws).into_iter().collect();
+    // port -> use case -> called methods
+    let mut calls: BTreeMap<usize, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for m in 0..ws.modules.len() {
+        for f in super::functions(ws, m) {
+            let Some(u) = f.self_decl.filter(|d| use_cases.contains(d)) else {
+                continue;
+            };
+            for p in &ports {
+                let methods: BTreeSet<String> =
+                    ws.trait_methods(*p).into_iter().map(|mm| mm.name).collect();
+                if methods.is_empty() {
+                    continue;
+                }
+                let receivers = super::Receivers::of(ws, m, &f, &|t| *t == Target::Decl(*p));
+                if receivers.is_empty() {
+                    continue;
+                }
+                let mut v = Calls {
+                    receivers: &receivers,
+                    methods: &methods,
+                    found: BTreeSet::new(),
+                };
+                syn::visit::Visit::visit_block(&mut v, f.block);
+                if !v.found.is_empty() {
+                    calls
+                        .entry(*p)
+                        .or_default()
+                        .entry(ws.decl_name(u).to_string())
+                        .or_default()
+                        .extend(v.found);
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for (p, callers) in calls {
+        let groups = caller_groups(&callers);
+        if groups.len() > 1 {
+            out.push(super::at(ws, "DCA-HEX-022", p, format!(
+                "`{}` has {} method groups no use case calls together: {} - split the port along the groups, one port per group, each named for its purpose",
+                ws.decl_name(p),
+                groups.len(),
+                groups.join("; ")
+            )));
+        }
+    }
+    out
+}
+
+/// The connected groups of the methods the callers use - two methods are linked when one caller
+/// calls both - each worded with its methods and its callers, in a stable order.
+fn caller_groups(
+    callers: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut parent: BTreeMap<String, String> = BTreeMap::new();
+    fn find(parent: &BTreeMap<String, String>, m: &str) -> String {
+        let p = &parent[m];
+        if p == m { p.clone() } else { find(parent, p) }
+    }
+    for methods in callers.values() {
+        for m in methods {
+            parent.entry(m.clone()).or_insert_with(|| m.clone());
+        }
+    }
+    for methods in callers.values() {
+        let Some(first) = methods.iter().next() else {
+            continue;
+        };
+        for m in methods {
+            let (a, b) = (find(&parent, m), find(&parent, first));
+            parent.insert(a, b);
+        }
+    }
+    let mut methods_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in parent.keys() {
+        methods_of
+            .entry(find(&parent, m))
+            .or_default()
+            .insert(m.clone());
+    }
+    let mut callers_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (caller, methods) in callers {
+        if let Some(first) = methods.iter().next() {
+            callers_of
+                .entry(find(&parent, first))
+                .or_default()
+                .insert(caller.clone());
+        }
+    }
+    let mut groups: Vec<String> = methods_of
+        .iter()
+        .map(|(root, methods)| {
+            format!(
+                "{{{}}} called by {}",
+                methods.iter().cloned().collect::<Vec<_>>().join(", "),
+                callers_of[root]
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect();
+    groups.sort();
+    groups
+}
+
 // --- enums formatted for the outside ---------------------------------------------------------------
 
 const FORMAT_MACROS: &[&str] = &[

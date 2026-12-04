@@ -612,3 +612,67 @@ pub mod per_call {
         }
     }
 }
+
+pub mod split_port {
+    use dca_building_blocks::hexagonal::port_in::InputPort;
+    use dca_building_blocks::hexagonal::port_out::OutputPort;
+
+    /// DCA-HEX-022: two ports in one - no use case calls `notify` together with `keep` or `fetch`;
+    /// `purge` is called by no use case and is in no group.
+    pub trait Ledger: OutputPort {
+        fn keep(&self, thing: u32);
+        fn fetch(&self, thing: u32) -> u32;
+        fn notify(&self, thing: u32);
+        fn purge(&self);
+    }
+
+    /// One use case calls both methods: one group.
+    pub trait Notice: OutputPort {
+        fn send(&self, thing: u32);
+        fn withdraw(&self, thing: u32);
+    }
+
+    /// Only a function outside any use case calls it: not selected.
+    pub trait Clock: OutputPort {
+        fn now(&self) -> u64;
+        fn zone(&self) -> u64;
+    }
+
+    pub fn report(clock: &dyn Clock) -> u64 {
+        clock.now() + clock.zone()
+    }
+
+    pub struct KeepUseCase<L: Ledger> {
+        ledger: L,
+    }
+    impl<L: Ledger> InputPort for KeepUseCase<L> {}
+    impl<L: Ledger> KeepUseCase<L> {
+        pub fn run(&self, thing: u32) -> u32 {
+            self.ledger.keep(thing);
+            self.ledger.fetch(thing)
+        }
+    }
+
+    pub struct FetchUseCase<L: Ledger> {
+        ledger: L,
+    }
+    impl<L: Ledger> InputPort for FetchUseCase<L> {}
+    impl<L: Ledger> FetchUseCase<L> {
+        pub fn run(&self, thing: u32) -> u32 {
+            [thing].iter().map(|t| self.ledger.fetch(*t)).sum()
+        }
+    }
+
+    pub struct RemindUseCase<L: Ledger, N: Notice> {
+        ledger: L,
+        notice: N,
+    }
+    impl<L: Ledger, N: Notice> InputPort for RemindUseCase<L, N> {}
+    impl<L: Ledger, N: Notice> RemindUseCase<L, N> {
+        pub fn run(&self, thing: u32) {
+            self.ledger.notify(thing);
+            self.notice.withdraw(thing);
+            self.notice.send(thing);
+        }
+    }
+}
