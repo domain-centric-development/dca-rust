@@ -487,7 +487,7 @@ def main():
             missing.append(r["id"])
             continue
         if mapping["category"] == NA:
-            rules.append(dict(set=r["set"], id=r["id"], status="n/a", reason=mapping["reason"]))
+            rules.append(dict(set=r["set"], id=r["id"], title=r["title"], status="n/a", reason=mapping["reason"]))
             continue
         entry = dict(set=r["set"], id=r["id"], title=mapping["title"] or r["title"], rationale=r["rationale"],
                      selects=mapping["selects"], checks=mapping["checks"], implementation="rust",

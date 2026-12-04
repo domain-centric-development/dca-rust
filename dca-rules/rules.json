@@ -739,6 +739,7 @@
     {
       "set": "tactical",
       "id": "DCA-TAC-009",
+      "title": "Value Object classes should be final (immutability)",
       "status": "n/a",
       "reason": "Rust has no inheritance; a struct cannot be extended, so a value object is final by construction."
     },
@@ -2064,6 +2065,7 @@
     {
       "set": "usecase",
       "id": "DCA-USE-013",
+      "title": "Declaratively transactional use cases must not call remote-capable output ports",
       "status": "n/a",
       "reason": "Rust has no declarative transaction attribute; the boundary is the explicit TransactionBoundary port, which DCA-USE-012 reads, and the rule selects only declaratively transactional use cases."
     },
@@ -2247,6 +2249,7 @@
     {
       "set": "naming",
       "id": "DCA-NAM-002",
+      "title": "Diagnostic: use cases without injectable stereotypes",
       "status": "n/a",
       "reason": "Rust has no injectable stereotype attribute; bootstrap constructs use cases in code, so there is nothing to list."
     },
@@ -2285,12 +2288,14 @@
     {
       "set": "naming",
       "id": "DCA-NAM-005",
+      "title": "Controller classes must end with 'Controller'",
       "status": "n/a",
       "reason": "Rust web handlers are free functions, not controller classes; the module that holds them carries the name, and DCA-HEX-018 places it."
     },
     {
       "set": "naming",
       "id": "DCA-NAM-006",
+      "title": "REST Controllers must end with 'Resource' (REST best practice)",
       "status": "n/a",
       "reason": "Rust web handlers are free functions, not resource classes; the module that holds them carries the name, and DCA-HEX-018 places it."
     },
