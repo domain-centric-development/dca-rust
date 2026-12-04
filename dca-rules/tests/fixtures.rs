@@ -183,6 +183,31 @@ fn an_output_port_serving_unrelated_concepts_is_reported() {
     assert!(matches!(run(&ws, "DCA-HEX-022"), Outcome::NotSwitchedOn));
 }
 
+/// DCA-TAC-035: a root carried by two repositories, or by its repository and a store, is reported
+/// with every port; a gateway taking the root's id and a read-model store pass.
+#[test]
+fn an_aggregate_root_carried_by_several_output_ports_is_reported() {
+    let mut ws = fixture("violations");
+    let found = violations(&ws, "DCA-TAC-035");
+    assert!(
+        found.iter().any(|v| v.contains(
+            "`Shelf` is taken or returned by 2 output ports: `ShelfArchive`, `ShelfRepository`"
+        )),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|v| v.contains(
+            "`Rack` is taken or returned by 2 output ports: `RackRepository`, `RackSnapshots`"
+        )),
+        "{found:?}"
+    );
+    let ok = violations(&fixture("conforming"), "DCA-TAC-035");
+    assert!(ok.is_empty(), "{ok:?}");
+    assert!(violations(&fixture("empty"), "DCA-TAC-035").is_empty());
+    ws.config.experimental = dca_rules::model::Experimental::Only(Default::default());
+    assert!(matches!(run(&ws, "DCA-TAC-035"), Outcome::NotSwitchedOn));
+}
+
 /// Rules of doctrine alone: they select nothing and so find nothing anywhere.
 const DOCTRINE: &[&str] = &["DCA-LAY-001", "DCA-STR-010"];
 

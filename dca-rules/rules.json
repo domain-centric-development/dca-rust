@@ -1131,6 +1131,22 @@
       "implemented": true
     },
     {
+      "set": "tactical",
+      "id": "DCA-TAC-035",
+      "title": "An aggregate root is taken or returned whole by its repository only",
+      "rationale": "The repository is the one way an aggregate enters and leaves the store, so its invariants hold across one transaction boundary. A second port that takes or returns the root whole - another repository, a store, a gateway - is a second writer or reader of the same consistency boundary: the two drift apart and the aggregate is persisted twice. Other ports carry the root's id or the values they need",
+      "selects": "Every trait of the workspace that carries the output-port role - repositories, stores, gateways and every other output port alike - with the methods it declares and, for a repository, the aggregate it binds on Repository<T>. Supertrait methods other than that binding are not read.",
+      "checks": "For each struct or enum that implements AggregateRoot, the output-port traits that name it - in a parameter or the return type of a method they declare, through references, Option, Result, Vec and other generic arguments, or as the type a repository binds - are at most one, and that one carries the repository role. The root's id, its values and read models are other types and pass in any port. The message names the root and every port that carries it. An empty selection passes.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
       "set": "strategic",
       "id": "DCA-STR-001",
       "title": "Diagnostic: Display discovered bounded contexts",

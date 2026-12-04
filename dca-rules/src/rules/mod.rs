@@ -120,6 +120,7 @@ define_rules! { $;
     dca_tac_032 => "DCA-TAC-032" => tactical::tac_032,
     dca_tac_033 => "DCA-TAC-033" => tactical::tac_033,
     dca_tac_034 => "DCA-TAC-034" => tactical::tac_034,
+    dca_tac_035 => "DCA-TAC-035" => tactical::tac_035,
     dca_str_001 => "DCA-STR-001" => graph::str_001,
     dca_str_002 => "DCA-STR-002" => graph::str_002,
     dca_str_003 => "DCA-STR-003" => graph::str_003,

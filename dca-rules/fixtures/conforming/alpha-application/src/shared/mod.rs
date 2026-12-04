@@ -132,3 +132,17 @@ pub async fn look_up_or_undo<R: ThingRepository>(
         }
     }
 }
+
+/// DCA-TAC-035: a gateway takes the root's id only.
+pub trait Reminders: OutputPort {
+    fn remind(&self, thing: &ThingId);
+}
+
+/// DCA-TAC-035: a read model is no root; its store passes.
+pub struct ThingOverview {
+    pub count: u64,
+}
+
+pub trait ThingOverviews: dca_building_blocks::hexagonal::port_out::Store {
+    fn overview(&self) -> impl std::future::Future<Output = Option<ThingOverview>> + Send;
+}

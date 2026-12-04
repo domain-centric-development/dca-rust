@@ -1720,3 +1720,82 @@ pub(crate) fn tac_034(ws: &Workspace) -> Vec<Violation> {
     }
     out
 }
+
+/// DCA-TAC-035 (experimental): an aggregate root is taken or returned whole by one output port, its
+/// repository. A trait carries a root when a method it declares names the root in a parameter or the
+/// return type (through Option, Result, Vec, references) or when it binds the root on Repository.
+pub(crate) fn tac_035(ws: &Workspace) -> Vec<Violation> {
+    let mut ports_of: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    let mut repositories: BTreeSet<usize> = BTreeSet::new();
+    for p in ws.traits_with_role("OutputPort") {
+        if ws.is_building_block_decl(p) {
+            continue;
+        }
+        let mut carried: BTreeSet<usize> = BTreeSet::new();
+        if ws.has_role(p, "Repository") {
+            repositories.insert(p);
+            if let Some((_, Some(a))) = bound_aggregate(ws, p) {
+                carried.insert(a);
+            }
+        }
+        for mm in ws.trait_methods(p) {
+            let generics = mm.generics();
+            let mut tys: Vec<&syn::Type> = mm.params();
+            if let syn::ReturnType::Type(_, ty) = &mm.sig.output {
+                tys.push(ty);
+            }
+            for ty in tys {
+                for t in ws.type_targets(mm.module, ty, &generics) {
+                    if let Target::Decl(d) = t {
+                        carried.insert(d);
+                    }
+                }
+            }
+        }
+        for d in carried {
+            if !ws.is_building_block_decl(d)
+                && matches!(ws.decls[d].kind, DeclKind::Struct | DeclKind::Enum)
+                && ws.has_role(d, "AggregateRoot")
+            {
+                ports_of.entry(d).or_default().insert(p);
+            }
+        }
+    }
+    let mut out = vec![];
+    for (root, ports) in ports_of {
+        let message = if ports.len() > 1 {
+            format!(
+                "`{}` is taken or returned by {} output ports: {}",
+                ws.decl_name(root),
+                ports.len(),
+                {
+                    let mut names: Vec<String> = ports
+                        .iter()
+                        .map(|p| format!("`{}`", ws.decl_name(*p)))
+                        .collect();
+                    names.sort();
+                    names.join(", ")
+                }
+            )
+        } else {
+            let only = *ports.iter().next().expect("one port");
+            if repositories.contains(&only) {
+                continue;
+            }
+            format!(
+                "`{}` is taken or returned by `{}`, which is no repository",
+                ws.decl_name(root),
+                ws.decl_name(only)
+            )
+        };
+        out.push(at(
+            ws,
+            "DCA-TAC-035",
+            root,
+            format!(
+                "{message} - keep the root in its repository; give the other port the root's id or the values it needs"
+            ),
+        ));
+    }
+    out
+}

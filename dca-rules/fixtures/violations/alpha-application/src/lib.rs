@@ -645,3 +645,20 @@ pub mod split_port {
         fn now(&self) -> u64;
     }
 }
+
+pub mod root_ports {
+    use alpha_domain::model::rack::{Rack, Shelf};
+    use dca_building_blocks::hexagonal::port_out::{Repository, Store};
+
+    /// DCA-TAC-035: two repositories for one root.
+    pub trait ShelfRepository: Repository<Shelf> {}
+    pub trait ShelfArchive: Repository<Shelf> {
+        fn archived(&self) -> Vec<Shelf>;
+    }
+
+    /// DCA-TAC-035: a store saving the root its repository saves.
+    pub trait RackRepository: Repository<Rack> {}
+    pub trait RackSnapshots: Store {
+        fn record(&self, rack: &Rack);
+    }
+}
