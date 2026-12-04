@@ -792,69 +792,54 @@ pub(super) fn hex_021(ws: &Workspace) -> Vec<Violation> {
     out
 }
 
-// --- one output port, one group of callers ---------------------------------------------------------
+// --- one output port, one concept -----------------------------------------------------------------
 
-/// DCA-HEX-022 (experimental): the methods of an output port, linked when one use case calls both,
-/// form at most one connected group - callers that share no method mean two ports. A method no use
-/// case calls is in no group; a port only adapters or tests call selects nothing.
+/// The roles whose types are the domain's own concepts, the types a port's signatures name.
+const DOMAIN_TYPE_ROLES: &[&str] = &[
+    "AggregateRoot",
+    "Owned",
+    "Entity",
+    "Value",
+    "Id",
+    "DomainEvent",
+    "Specification",
+];
+
+/// DCA-HEX-022 (experimental): the methods of an output port, linked when their signatures share a
+/// domain type, form at most one connected group - groups that share no domain type are unrelated
+/// concepts behind one trait, two ports. A method naming no domain type neither links nor splits.
 pub(super) fn hex_022(ws: &Workspace) -> Vec<Violation> {
     use std::collections::{BTreeMap, BTreeSet};
-    struct Calls<'a> {
-        receivers: &'a super::Receivers,
-        methods: &'a BTreeSet<String>,
-        found: BTreeSet<String>,
-    }
-    impl<'ast> syn::visit::Visit<'ast> for Calls<'_> {
-        fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
-            let name = mc.method.to_string();
-            if self.methods.contains(&name) && self.receivers.named_by(&mc.receiver).is_some() {
-                self.found.insert(name);
-            }
-            syn::visit::visit_expr_method_call(self, mc);
-        }
-    }
-    let ports: Vec<usize> = ws.traits_with_role("OutputPort").collect();
-    let use_cases: BTreeSet<usize> = super::use_cases(ws).into_iter().collect();
-    // port -> use case -> called methods
-    let mut calls: BTreeMap<usize, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
-    for m in 0..ws.modules.len() {
-        for f in super::functions(ws, m) {
-            let Some(u) = f.self_decl.filter(|d| use_cases.contains(d)) else {
-                continue;
-            };
-            for p in &ports {
-                let methods: BTreeSet<String> =
-                    ws.trait_methods(*p).into_iter().map(|mm| mm.name).collect();
-                if methods.is_empty() {
-                    continue;
-                }
-                let receivers = super::Receivers::of(ws, m, &f, &|t| *t == Target::Decl(*p));
-                if receivers.is_empty() {
-                    continue;
-                }
-                let mut v = Calls {
-                    receivers: &receivers,
-                    methods: &methods,
-                    found: BTreeSet::new(),
-                };
-                syn::visit::Visit::visit_block(&mut v, f.block);
-                if !v.found.is_empty() {
-                    calls
-                        .entry(*p)
-                        .or_default()
-                        .entry(ws.decl_name(u).to_string())
-                        .or_default()
-                        .extend(v.found);
-                }
-            }
-        }
-    }
+    let domain_type = |d: usize| {
+        matches!(ws.decls[d].kind, DeclKind::Struct | DeclKind::Enum)
+            && !ws.is_building_block_decl(d)
+            && (ws.layer_of_decl(d) == Some(Layer::Domain)
+                || DOMAIN_TYPE_ROLES.iter().any(|r| ws.has_role(d, r)))
+    };
     let mut out = vec![];
-    for (p, callers) in calls {
-        let groups = caller_groups(&callers);
+    for p in ws.traits_with_role("OutputPort") {
+        let mut types_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for mm in ws.trait_methods(p) {
+            let generics = mm.generics();
+            let mut tys: Vec<&syn::Type> = mm.params();
+            if let syn::ReturnType::Type(_, ty) = &mm.sig.output {
+                tys.push(ty);
+            }
+            let types = types_of.entry(mm.name.clone()).or_default();
+            for ty in tys {
+                for t in ws.type_targets(mm.module, ty, &generics) {
+                    if let Target::Decl(d) = t
+                        && domain_type(d)
+                    {
+                        types.insert(ws.decl_name(d).to_string());
+                    }
+                }
+            }
+        }
+        let groups = concept_groups(&types_of);
         if groups.len() > 1 {
             out.push(super::at(ws, "DCA-HEX-022", p, format!(
-                "`{}` has {} method groups no use case calls together: {} - split the port along the groups, one port per group, each named for its purpose",
+                "`{}` has {} method groups that share no domain type: {} - split the port along the groups, one port per concept, each named for it",
                 ws.decl_name(p),
                 groups.len(),
                 groups.join("; ")
@@ -864,58 +849,58 @@ pub(super) fn hex_022(ws: &Workspace) -> Vec<Violation> {
     out
 }
 
-/// The connected groups of the methods the callers use - two methods are linked when one caller
-/// calls both - each worded with its methods and its callers, in a stable order.
-fn caller_groups(
-    callers: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+/// The connected groups of the methods that name a domain type - two methods are linked when they
+/// name one type - each worded with its methods and the types that hold it, in a stable order.
+/// Methods naming no domain type are in no group.
+fn concept_groups(
+    types_of: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 ) -> Vec<String> {
     use std::collections::{BTreeMap, BTreeSet};
-    let mut parent: BTreeMap<String, String> = BTreeMap::new();
     fn find(parent: &BTreeMap<String, String>, m: &str) -> String {
         let p = &parent[m];
         if p == m { p.clone() } else { find(parent, p) }
     }
-    for methods in callers.values() {
-        for m in methods {
-            parent.entry(m.clone()).or_insert_with(|| m.clone());
-        }
-    }
-    for methods in callers.values() {
-        let Some(first) = methods.iter().next() else {
+    let mut parent: BTreeMap<String, String> = BTreeMap::new();
+    let mut first_with: BTreeMap<String, String> = BTreeMap::new();
+    for (method, types) in types_of {
+        if types.is_empty() {
             continue;
-        };
-        for m in methods {
-            let (a, b) = (find(&parent, m), find(&parent, first));
-            parent.insert(a, b);
+        }
+        parent
+            .entry(method.clone())
+            .or_insert_with(|| method.clone());
+        for ty in types {
+            match first_with.get(ty) {
+                Some(other) => {
+                    let (a, b) = (find(&parent, method), find(&parent, other));
+                    parent.insert(a, b);
+                }
+                None => {
+                    first_with.insert(ty.clone(), method.clone());
+                }
+            }
         }
     }
     let mut methods_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut held_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for m in parent.keys() {
+        let root = find(&parent, m);
         methods_of
-            .entry(find(&parent, m))
+            .entry(root.clone())
             .or_default()
             .insert(m.clone());
-    }
-    let mut callers_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (caller, methods) in callers {
-        if let Some(first) = methods.iter().next() {
-            callers_of
-                .entry(find(&parent, first))
-                .or_default()
-                .insert(caller.clone());
-        }
+        held_by
+            .entry(root)
+            .or_default()
+            .extend(types_of[m].iter().cloned());
     }
     let mut groups: Vec<String> = methods_of
         .iter()
         .map(|(root, methods)| {
             format!(
-                "{{{}}} called by {}",
+                "{{{}}} held by {}",
                 methods.iter().cloned().collect::<Vec<_>>().join(", "),
-                callers_of[root]
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                held_by[root].iter().cloned().collect::<Vec<_>>().join(", ")
             )
         })
         .collect();

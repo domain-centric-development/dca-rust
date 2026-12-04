@@ -154,26 +154,27 @@ fn a_use_case_copied_per_call_or_building_an_adapter_is_reported() {
     assert!(matches!(run(&ws, "DCA-RS-009"), Outcome::NotSwitchedOn));
 }
 
-/// DCA-HEX-022: the port two groups of use cases call without sharing a method is reported with
-/// its groups and callers; the uncalled method, the port with one calling use case and the port no
-/// use case calls are not; switched off, the rule does not run.
+/// DCA-HEX-022: the port whose methods fall into two groups sharing no domain type is reported
+/// with each group's methods and the types that hold it; the method naming no domain type is in no
+/// group; a repository over one aggregate, a port with an untyped method and a one-method port are
+/// not reported; switched off, the rule does not run.
 #[test]
-fn an_output_port_with_disjoint_caller_groups_is_reported() {
+fn an_output_port_serving_unrelated_concepts_is_reported() {
     let mut ws = fixture("violations");
     let found = violations(&ws, "DCA-HEX-022");
     assert!(
         found
             .iter()
             .any(|v| v.contains("`Ledger` has 2 method groups")
-                && v.contains("{fetch, keep} called by FetchUseCase, KeepUseCase")
-                && v.contains("{notify} called by RemindUseCase")),
+                && v.contains("{fetch, keep} held by Thing, ThingId")
+                && v.contains("{other} held by Other, OtherId")),
         "{found:?}"
     );
-    assert!(!found.iter().any(|v| v.contains("purge")), "{found:?}");
+    assert!(!found.iter().any(|v| v.contains("count")), "{found:?}");
     assert!(
         !found
             .iter()
-            .any(|v| v.contains("`Notice`") || v.contains("`Clock`")),
+            .any(|v| v.contains("`Things`") || v.contains("`Notice`") || v.contains("`Clock`")),
         "{found:?}"
     );
     assert!(violations(&fixture("conforming"), "DCA-HEX-022").is_empty());
