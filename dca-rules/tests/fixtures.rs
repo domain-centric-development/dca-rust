@@ -1290,9 +1290,16 @@ fn sarif_of(name: &str) -> serde_json::Value {
         "every catalogue rule listed"
     );
     for r in rules {
-        for key in ["set", "maturity", "status", "state"] {
+        for key in ["set", "status", "state"] {
             assert!(r["properties"][key].is_string(), "{} lacks {key}", r["id"]);
         }
+        // A rule without a Rust meaning has no maturity; every other carries one.
+        assert_eq!(
+            r["properties"]["maturity"].is_string(),
+            r["properties"]["status"] != "n/a",
+            "{} maturity",
+            r["id"]
+        );
         assert!(r["shortDescription"]["text"].is_string());
         assert!(r["defaultConfiguration"]["enabled"].is_boolean());
     }

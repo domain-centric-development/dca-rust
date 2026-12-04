@@ -92,7 +92,7 @@ pub fn sarif_document(runs: &[RuleRun], root: &Path, completed: bool) -> Value {
         let default_enabled = e.status != "n/a"
             && e.maturity != "experimental"
             && r.state != RuleState::NotApplicable;
-        descriptors.push(json!({
+        let mut descriptor = json!({
             "id": e.id,
             "shortDescription": { "text": e.title },
             "fullDescription": { "text": e.rationale },
@@ -103,7 +103,15 @@ pub fn sarif_document(runs: &[RuleRun], root: &Path, completed: bool) -> Value {
                 "status": e.status,
                 "state": r.state.as_str(),
             },
-        }));
+        });
+        if e.status == "n/a" {
+            // rules.json gives a rule without a Rust meaning no maturity.
+            descriptor["properties"]
+                .as_object_mut()
+                .expect("properties is an object")
+                .remove("maturity");
+        }
+        descriptors.push(descriptor);
         let enabled = r.state == RuleState::Enabled;
         if enabled != default_enabled {
             overrides.push(json!({
