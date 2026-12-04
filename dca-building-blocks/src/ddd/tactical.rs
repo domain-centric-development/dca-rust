@@ -2,6 +2,7 @@
 
 use core::fmt::Debug;
 use core::hash::Hash;
+use std::any::Any;
 
 /// A value object: equal when its attributes are equal, never changed after it is built.
 ///
@@ -372,13 +373,367 @@ pub trait DomainGateway {}
 pub trait Factory {}
 
 /// A predicate over a domain object, named in the ubiquitous language.
-pub trait Specification<T> {
+///
+/// A specification exists so an outgoing adapter can translate it into a query. The combinators
+/// [`and`](Specification::and), [`or`](Specification::or), [`not`](Specification::not),
+/// [`all_of`] and [`any_of`] build [`AndSpecification`], [`OrSpecification`],
+/// [`NotSpecification`], [`AllOfSpecification`] and [`AnyOfSpecification`]: generic, without domain
+/// meaning and inspectable. The adapter walks the tree — [`composite`] names the combinator a node
+/// is, a leaf it maps by its own type through [`Any`] — and refuses a leaf it cannot translate. A
+/// leaf is therefore a domain type whose state is values, never a closure; the building blocks
+/// offer no closure-based specification.
+///
+/// ```
+/// use dca_building_blocks::ddd::tactical::{composite, Composite, Specification};
+/// use std::any::Any;
+///
+/// struct Positive;
+/// impl Specification<i32> for Positive {
+///     fn is_satisfied_by(&self, candidate: &i32) -> bool {
+///         *candidate > 0
+///     }
+/// }
+///
+/// fn to_where(spec: &dyn Specification<i32>) -> Result<String, String> {
+///     match composite(spec) {
+///         Some(Composite::Not(not)) => Ok(format!("NOT {}", to_where(not.negated.as_ref())?)),
+///         Some(_) => Err("not needed here".into()),
+///         None if (spec as &dyn Any).is::<Positive>() => Ok("n > 0".into()),
+///         None => Err("no query for this leaf".into()),
+///     }
+/// }
+///
+/// assert!(Positive.not().is_satisfied_by(&-1));
+/// assert_eq!(to_where(&Positive.not()).unwrap(), "NOT n > 0");
+/// ```
+pub trait Specification<T: 'static>: Any {
     /// Whether the candidate satisfies the specification.
     fn is_satisfied_by(&self, candidate: &T) -> bool;
+
+    /// A specification satisfied when this one and `other` are both satisfied.
+    fn and(self, other: impl Specification<T>) -> AndSpecification<T>
+    where
+        Self: Sized,
+    {
+        AndSpecification {
+            left: Box::new(self),
+            right: Box::new(other),
+        }
+    }
+
+    /// A specification satisfied when this one or `other` is satisfied.
+    fn or(self, other: impl Specification<T>) -> OrSpecification<T>
+    where
+        Self: Sized,
+    {
+        OrSpecification {
+            left: Box::new(self),
+            right: Box::new(other),
+        }
+    }
+
+    /// A specification satisfied when this one is not.
+    fn not(self) -> NotSpecification<T>
+    where
+        Self: Sized,
+    {
+        NotSpecification {
+            negated: Box::new(self),
+        }
+    }
+}
+
+/// A specification an adapter can hold and walk without knowing its type.
+pub type BoxedSpecification<T> = Box<dyn Specification<T>>;
+
+impl<T: 'static> Debug for dyn Specification<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match composite(self) {
+            Some(Composite::And(s)) => s.fmt(f),
+            Some(Composite::Or(s)) => s.fmt(f),
+            Some(Composite::Not(s)) => s.fmt(f),
+            Some(Composite::AllOf(s)) => s.fmt(f),
+            Some(Composite::AnyOf(s)) => s.fmt(f),
+            None => f.write_str("Specification"),
+        }
+    }
+}
+
+macro_rules! debug_composite {
+    ($name:ident { $($field:ident),+ }) => {
+        impl<T: 'static> Debug for $name<T> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct(stringify!($name))$(.field(stringify!($field), &self.$field))+.finish()
+            }
+        }
+    };
+}
+
+debug_composite!(AndSpecification { left, right });
+debug_composite!(OrSpecification { left, right });
+debug_composite!(NotSpecification { negated });
+debug_composite!(AllOfSpecification { operands });
+debug_composite!(AnyOfSpecification { operands });
+
+impl<T: 'static> Debug for Composite<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::And(s) => s.fmt(f),
+            Self::Or(s) => s.fmt(f),
+            Self::Not(s) => s.fmt(f),
+            Self::AllOf(s) => s.fmt(f),
+            Self::AnyOf(s) => s.fmt(f),
+        }
+    }
+}
+
+/// Composite specification: satisfied when both operands are satisfied.
+pub struct AndSpecification<T: 'static> {
+    /// The first operand.
+    pub left: BoxedSpecification<T>,
+    /// The second operand.
+    pub right: BoxedSpecification<T>,
+}
+
+impl<T: 'static> Specification<T> for AndSpecification<T> {
+    fn is_satisfied_by(&self, candidate: &T) -> bool {
+        self.left.is_satisfied_by(candidate) && self.right.is_satisfied_by(candidate)
+    }
+}
+
+/// Composite specification: satisfied when either operand is satisfied.
+pub struct OrSpecification<T: 'static> {
+    /// The first operand.
+    pub left: BoxedSpecification<T>,
+    /// The second operand.
+    pub right: BoxedSpecification<T>,
+}
+
+impl<T: 'static> Specification<T> for OrSpecification<T> {
+    fn is_satisfied_by(&self, candidate: &T) -> bool {
+        self.left.is_satisfied_by(candidate) || self.right.is_satisfied_by(candidate)
+    }
+}
+
+/// Composite specification: satisfied when its operand is not.
+pub struct NotSpecification<T: 'static> {
+    /// The operand it negates.
+    pub negated: BoxedSpecification<T>,
+}
+
+impl<T: 'static> Specification<T> for NotSpecification<T> {
+    fn is_satisfied_by(&self, candidate: &T) -> bool {
+        !self.negated.is_satisfied_by(candidate)
+    }
+}
+
+/// Composite specification: satisfied when every operand is satisfied — with none, always.
+pub struct AllOfSpecification<T: 'static> {
+    /// The operands, as given.
+    pub operands: Vec<BoxedSpecification<T>>,
+}
+
+impl<T: 'static> Specification<T> for AllOfSpecification<T> {
+    fn is_satisfied_by(&self, candidate: &T) -> bool {
+        self.operands
+            .iter()
+            .all(|operand| operand.is_satisfied_by(candidate))
+    }
+}
+
+/// Composite specification: satisfied when at least one operand is satisfied — with none, never.
+pub struct AnyOfSpecification<T: 'static> {
+    /// The operands, as given.
+    pub operands: Vec<BoxedSpecification<T>>,
+}
+
+impl<T: 'static> Specification<T> for AnyOfSpecification<T> {
+    fn is_satisfied_by(&self, candidate: &T) -> bool {
+        self.operands
+            .iter()
+            .any(|operand| operand.is_satisfied_by(candidate))
+    }
+}
+
+/// A specification satisfied when every operand is satisfied; with none, always.
+pub fn all_of<T: 'static>(operands: Vec<BoxedSpecification<T>>) -> AllOfSpecification<T> {
+    AllOfSpecification { operands }
+}
+
+/// A specification satisfied when at least one operand is satisfied; with none, never.
+pub fn any_of<T: 'static>(operands: Vec<BoxedSpecification<T>>) -> AnyOfSpecification<T> {
+    AnyOfSpecification { operands }
+}
+
+/// The combinator a specification is, for an adapter that walks the tree.
+pub enum Composite<'a, T: 'static> {
+    /// Both operands.
+    And(&'a AndSpecification<T>),
+    /// Either operand.
+    Or(&'a OrSpecification<T>),
+    /// The negated operand.
+    Not(&'a NotSpecification<T>),
+    /// Every operand.
+    AllOf(&'a AllOfSpecification<T>),
+    /// At least one operand.
+    AnyOf(&'a AnyOfSpecification<T>),
+}
+
+/// The combinator `spec` is, or `None` for a leaf the adapter maps by its own type.
+pub fn composite<T: 'static>(spec: &dyn Specification<T>) -> Option<Composite<'_, T>> {
+    let any: &dyn Any = spec;
+    if let Some(s) = any.downcast_ref::<AndSpecification<T>>() {
+        Some(Composite::And(s))
+    } else if let Some(s) = any.downcast_ref::<OrSpecification<T>>() {
+        Some(Composite::Or(s))
+    } else if let Some(s) = any.downcast_ref::<NotSpecification<T>>() {
+        Some(Composite::Not(s))
+    } else if let Some(s) = any.downcast_ref::<AllOfSpecification<T>>() {
+        Some(Composite::AllOf(s))
+    } else {
+        any.downcast_ref::<AnyOfSpecification<T>>()
+            .map(Composite::AnyOf)
+    }
 }
 
 /// A failure the domain names: an invariant the operation would break.
 pub trait DomainFailure: std::error::Error {}
+
+#[cfg(test)]
+mod specification_tests {
+    use super::{BoxedSpecification, Composite, Specification, all_of, any_of, composite};
+    use std::any::Any;
+
+    struct Book {
+        genre: &'static str,
+        pages: u32,
+    }
+
+    struct InGenre(&'static str);
+    impl Specification<Book> for InGenre {
+        fn is_satisfied_by(&self, book: &Book) -> bool {
+            book.genre == self.0
+        }
+    }
+
+    struct LongerThan(u32);
+    impl Specification<Book> for LongerThan {
+        fn is_satisfied_by(&self, book: &Book) -> bool {
+            book.pages > self.0
+        }
+    }
+
+    struct Unmapped;
+    impl Specification<Book> for Unmapped {
+        fn is_satisfied_by(&self, _: &Book) -> bool {
+            true
+        }
+    }
+
+    fn join(parts: &[BoxedSpecification<Book>], op: &str, empty: &str) -> Result<String, String> {
+        if parts.is_empty() {
+            return Ok(empty.into());
+        }
+        let parts = parts
+            .iter()
+            .map(|p| to_where(p.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(format!("({})", parts.join(op)))
+    }
+
+    /// What an outgoing adapter does: composites generically, each leaf by its own mapping.
+    fn to_where(spec: &dyn Specification<Book>) -> Result<String, String> {
+        match composite(spec) {
+            Some(Composite::And(s)) => Ok(format!(
+                "({} AND {})",
+                to_where(s.left.as_ref())?,
+                to_where(s.right.as_ref())?
+            )),
+            Some(Composite::Or(s)) => Ok(format!(
+                "({} OR {})",
+                to_where(s.left.as_ref())?,
+                to_where(s.right.as_ref())?
+            )),
+            Some(Composite::Not(s)) => Ok(format!("NOT {}", to_where(s.negated.as_ref())?)),
+            Some(Composite::AllOf(s)) => join(&s.operands, " AND ", "TRUE"),
+            Some(Composite::AnyOf(s)) => join(&s.operands, " OR ", "FALSE"),
+            None => {
+                let any: &dyn Any = spec;
+                if let Some(InGenre(genre)) = any.downcast_ref::<InGenre>() {
+                    Ok(format!("genre = '{genre}'"))
+                } else if let Some(LongerThan(pages)) = any.downcast_ref::<LongerThan>() {
+                    Ok(format!("pages > {pages}"))
+                } else {
+                    Err("no query for this specification".into())
+                }
+            }
+        }
+    }
+
+    const SHORT_NOVEL: Book = Book {
+        genre: "novel",
+        pages: 120,
+    };
+    const LONG_NOVEL: Book = Book {
+        genre: "novel",
+        pages: 800,
+    };
+    const LONG_ESSAY: Book = Book {
+        genre: "essay",
+        pages: 500,
+    };
+
+    #[test]
+    fn and_or_not_evaluate_in_memory() {
+        assert!(
+            InGenre("novel")
+                .and(LongerThan(300))
+                .is_satisfied_by(&LONG_NOVEL)
+        );
+        assert!(
+            !InGenre("novel")
+                .and(LongerThan(300))
+                .is_satisfied_by(&SHORT_NOVEL)
+        );
+        assert!(
+            InGenre("novel")
+                .or(LongerThan(300))
+                .is_satisfied_by(&LONG_ESSAY)
+        );
+        assert!(LongerThan(300).not().is_satisfied_by(&SHORT_NOVEL));
+    }
+
+    #[test]
+    fn all_of_and_any_of_evaluate_in_memory() {
+        let all = all_of::<Book>(vec![Box::new(InGenre("novel")), Box::new(LongerThan(300))]);
+        let any = any_of::<Book>(vec![Box::new(InGenre("essay")), Box::new(LongerThan(700))]);
+        assert!(all.is_satisfied_by(&LONG_NOVEL));
+        assert!(!all.is_satisfied_by(&LONG_ESSAY));
+        assert!(any.is_satisfied_by(&LONG_NOVEL));
+        assert!(!any.is_satisfied_by(&SHORT_NOVEL));
+        assert!(all_of::<Book>(vec![]).is_satisfied_by(&SHORT_NOVEL));
+        assert!(!any_of::<Book>(vec![]).is_satisfied_by(&SHORT_NOVEL));
+    }
+
+    #[test]
+    fn an_adapter_walks_the_tree_into_a_query() {
+        let spec = InGenre("novel")
+            .and(LongerThan(300).not())
+            .or(any_of::<Book>(vec![
+                Box::new(InGenre("essay")),
+                Box::new(InGenre("poem")),
+            ]));
+        assert_eq!(
+            to_where(&spec).unwrap(),
+            "((genre = 'novel' AND NOT pages > 300) OR (genre = 'essay' OR genre = 'poem'))"
+        );
+    }
+
+    #[test]
+    fn an_adapter_refuses_a_leaf_it_cannot_translate() {
+        assert!(to_where(&InGenre("novel").and(Unmapped)).is_err());
+    }
+}
 
 #[cfg(test)]
 mod tests {
