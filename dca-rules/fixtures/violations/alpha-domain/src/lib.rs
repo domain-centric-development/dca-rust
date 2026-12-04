@@ -61,6 +61,21 @@ pub struct OtherId(u128);
 impl Value for OtherId {}
 impl Id for OtherId {}
 
+/// DCA-HEX-022: the identity of one carrier, which its port answers about itself.
+pub struct CarrierId(u128);
+impl Value for CarrierId {}
+impl Id for CarrierId {}
+
+/// DCA-HEX-022: one parcel handed to a carrier.
+pub struct Parcel {
+    label: String,
+}
+impl Value for Parcel {}
+
+/// DCA-HEX-022: a first-class collection - the parcels of one hand-over.
+pub struct Parcels(Vec<Parcel>);
+impl Value for Parcels {}
+
 pub struct Other {
     id: OtherId,
 }

@@ -807,7 +807,9 @@ const DOMAIN_TYPE_ROLES: &[&str] = &[
 
 /// DCA-HEX-022 (experimental): the methods of an output port, linked when their signatures share a
 /// domain type, form at most one connected group - groups that share no domain type are unrelated
-/// concepts behind one trait, two ports. A method naming no domain type neither links nor splits.
+/// concepts behind one trait, two ports. A method naming no domain type neither links nor splits, nor
+/// does a parameterless accessor naming identities only (the implementation's own identity); a
+/// first-class collection names its element type beside itself.
 pub(super) fn hex_022(ws: &Workspace) -> Vec<Violation> {
     use std::collections::{BTreeMap, BTreeSet};
     let domain_type = |d: usize| {
@@ -825,16 +827,29 @@ pub(super) fn hex_022(ws: &Workspace) -> Vec<Violation> {
             if let syn::ReturnType::Type(_, ty) = &mm.sig.output {
                 tys.push(ty);
             }
-            let types = types_of.entry(mm.name.clone()).or_default();
+            let parameterless = mm.params().is_empty();
+            let mut named: BTreeSet<usize> = BTreeSet::new();
             for ty in tys {
                 for t in ws.type_targets(mm.module, ty, &generics) {
                     if let Target::Decl(d) = t
                         && domain_type(d)
                     {
-                        types.insert(ws.decl_name(d).to_string());
+                        named.insert(d);
                     }
                 }
             }
+            if parameterless && !named.is_empty() && named.iter().all(|d| ws.has_role(*d, "Id")) {
+                named.clear();
+            }
+            let elements: Vec<usize> = named
+                .iter()
+                .filter_map(|d| element_of(ws, *d, &domain_type))
+                .collect();
+            named.extend(elements);
+            types_of
+                .entry(mm.name.clone())
+                .or_default()
+                .extend(named.iter().map(|d| ws.decl_name(*d).to_string()));
         }
         let groups = concept_groups(&types_of);
         if groups.len() > 1 {
@@ -847,6 +862,53 @@ pub(super) fn hex_022(ws: &Workspace) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// The element type of a first-class collection: a type whose fields name exactly one other domain
+/// type, held in a collection, a slice or an array.
+fn element_of(ws: &Workspace, d: usize, domain_type: &dyn Fn(usize) -> bool) -> Option<usize> {
+    use std::collections::BTreeSet;
+    let mut named: BTreeSet<usize> = BTreeSet::new();
+    let mut collection = false;
+    for (f, targets) in super::field_targets(ws, d) {
+        let domain: Vec<usize> = targets
+            .into_iter()
+            .filter_map(|t| match t {
+                Target::Decl(e) if e != d && domain_type(e) => Some(e),
+                _ => None,
+            })
+            .collect();
+        if !domain.is_empty() && is_collection(f.ty) {
+            collection = true;
+        }
+        named.extend(domain);
+    }
+    match (collection, named.len()) {
+        (true, 1) => named.into_iter().next(),
+        _ => None,
+    }
+}
+
+/// A collection type: a slice, an array or a standard collection of elements.
+fn is_collection(ty: &syn::Type) -> bool {
+    const COLLECTIONS: &[&str] = &[
+        "Vec",
+        "VecDeque",
+        "LinkedList",
+        "BTreeSet",
+        "HashSet",
+        "BinaryHeap",
+    ];
+    match ty {
+        syn::Type::Array(_) | syn::Type::Slice(_) => true,
+        syn::Type::Reference(r) => is_collection(&r.elem),
+        syn::Type::Path(p) => p
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| COLLECTIONS.contains(&s.ident.to_string().as_str())),
+        _ => false,
+    }
 }
 
 /// The connected groups of the methods that name a domain type - two methods are linked when they

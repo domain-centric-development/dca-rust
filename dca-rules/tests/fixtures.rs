@@ -156,8 +156,8 @@ fn a_use_case_copied_per_call_or_building_an_adapter_is_reported() {
 
 /// DCA-HEX-022: the port whose methods fall into two groups sharing no domain type is reported
 /// with each group's methods and the types that hold it; the method naming no domain type is in no
-/// group; a repository over one aggregate, a port with an untyped method and a one-method port are
-/// not reported; switched off, the rule does not run.
+/// group; a repository over one aggregate, a port with an untyped method, a one-method port and a
+/// carrier with its own identity accessor and a parcel collection are not reported; switched off, the rule does not run.
 #[test]
 fn an_output_port_serving_unrelated_concepts_is_reported() {
     let mut ws = fixture("violations");
@@ -172,9 +172,10 @@ fn an_output_port_serving_unrelated_concepts_is_reported() {
     );
     assert!(!found.iter().any(|v| v.contains("count")), "{found:?}");
     assert!(
-        !found
-            .iter()
-            .any(|v| v.contains("`Things`") || v.contains("`Notice`") || v.contains("`Clock`")),
+        !found.iter().any(|v| v.contains("`Things`")
+            || v.contains("`Notice`")
+            || v.contains("`Clock`")
+            || v.contains("`Carrier`")),
         "{found:?}"
     );
     assert!(violations(&fixture("conforming"), "DCA-HEX-022").is_empty());

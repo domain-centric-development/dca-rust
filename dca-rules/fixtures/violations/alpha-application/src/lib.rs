@@ -614,7 +614,7 @@ pub mod per_call {
 }
 
 pub mod split_port {
-    use alpha_domain::{KeeperId, Other, OtherId, Thing, ThingId};
+    use alpha_domain::{CarrierId, KeeperId, Other, OtherId, Parcel, Parcels, Thing, ThingId};
     use dca_building_blocks::hexagonal::port_out::OutputPort;
 
     /// DCA-HEX-022: two concepts in one port - the things and the others share no domain type;
@@ -632,6 +632,14 @@ pub mod split_port {
         fn find(&self, id: &ThingId) -> Option<Thing>;
         fn all(&self) -> Vec<Thing>;
         fn of_keeper(&self, keeper: &KeeperId) -> Vec<Thing>;
+    }
+
+    /// One carrier among several: its own identity neither links nor splits, and the collection
+    /// of parcels links with the parcel.
+    pub trait Carrier: OutputPort {
+        fn carrier_id(&self) -> CarrierId;
+        fn hand(&self, parcel: &Parcel);
+        fn handed_today(&self) -> Parcels;
     }
 
     /// A method naming no domain type neither links nor splits.
