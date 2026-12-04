@@ -334,9 +334,17 @@ pub struct Modules {
     pub shared: String,
     /// `web-module`: the server-rendered web adapters below the incoming module, `web` by default.
     pub web: String,
-    /// `model-module`: the domain model in a domain crate, `model` by default (Java's
-    /// `withModelSubpackage`). The cut rules DCA-TAC-028…031 read the modules below it.
+    /// `model-module`: the model level of a domain crate, empty by default - the crate root itself
+    /// (`lib.rs`): an aggregate is a module at the crate root, a file or a folder, and what several
+    /// aggregates share sits in `lib.rs`. A project that keeps its model in one module names it
+    /// (`"model"`, Java's `withModelSubpackage`). The cut rules DCA-TAC-028…034 read the modules
+    /// directly below the model level.
     pub model: String,
+    /// `outside-model-modules`: modules directly below the model level that are not part of the
+    /// model, such as a module of domain services, of read models or of gateways; none by default.
+    /// The cut rules leave them and everything below them out; an unnamed module without a root is
+    /// a concept module of the model.
+    pub outside_model: BTreeSet<String>,
 }
 
 /// The name suffixes, from `[workspace.metadata.dca]`. Each is one non-empty identifier.
@@ -484,7 +492,12 @@ impl Config {
                 outgoing: name("outgoing-module", "outgoing")?,
                 shared: name("shared-module", "shared")?,
                 web: name("web-module", "web")?,
-                model: name("model-module", "model")?,
+                model: match v.get("model-module") {
+                    Some(serde_json::Value::String(s)) if s.is_empty() => String::new(),
+                    None => String::new(),
+                    Some(_) => name("model-module", "model")?,
+                },
+                outside_model: list("outside-model-modules", &[]),
             },
             suffixes: Suffixes {
                 use_case: name("use-case-suffix", "UseCase")?,
@@ -1159,22 +1172,50 @@ impl Workspace {
         }
     }
 
-    /// Whether module `m` is the model module of a domain crate or lies below it.
+    /// The path of the model level inside a domain crate: empty for the crate root, else the
+    /// configured model module.
+    fn model_prefix(&self) -> &[String] {
+        if self.config.modules.model.is_empty() {
+            &[]
+        } else {
+            std::slice::from_ref(&self.config.modules.model)
+        }
+    }
+
+    /// Whether module `m` is the model level of a domain crate or lies below it - outside the
+    /// modules `outside-model-modules` names.
     pub fn in_model(&self, m: usize) -> bool {
+        let prefix = self.model_prefix();
+        let path = &self.modules[m].path;
         self.module_layer(m) == Some(Layer::Domain)
-            && self.modules[m].path.first() == Some(&self.config.modules.model)
+            && path.starts_with(prefix)
+            && path
+                .get(prefix.len())
+                .is_none_or(|sub| !self.config.modules.outside_model.contains(sub))
     }
 
-    /// Whether module `m` is the model module of a domain crate itself.
+    /// Whether module `m` is the model level of a domain crate itself.
     pub fn is_model_itself(&self, m: usize) -> bool {
-        self.in_model(m) && self.modules[m].path.len() == 1
+        self.in_model(m) && self.modules[m].path.len() == self.model_prefix().len()
     }
 
-    /// The sub-module directly below the model module that module `m` lies in, at any depth below,
+    /// The sub-module directly below the model level that module `m` lies in, at any depth below,
     /// as (crate, name).
     pub fn model_sub(&self, m: usize) -> Option<(usize, String)> {
         let path = &self.modules[m].path;
-        (self.in_model(m) && path.len() >= 2).then(|| (self.modules[m].krate, path[1].clone()))
+        let depth = self.model_prefix().len();
+        (self.in_model(m) && path.len() > depth)
+            .then(|| (self.modules[m].krate, path[depth].clone()))
+    }
+
+    /// `crate` or `crate::model` - the model level of crate `krate`, for messages.
+    pub fn model_label(&self, krate: usize) -> String {
+        let ident = &self.crates[krate].ident;
+        if self.config.modules.model.is_empty() {
+            ident.clone()
+        } else {
+            format!("{ident}::{}", self.config.modules.model)
+        }
     }
 
     /// Whether module path `path` lies in the shared module of an application crate.

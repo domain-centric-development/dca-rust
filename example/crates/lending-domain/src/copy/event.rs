@@ -2,8 +2,8 @@ use dca_building_blocks::ddd::tactical::{DomainEvent, EventId, Timestamp};
 use kernel_domain::{CopyId, TitleId};
 
 use super::LoanId;
+use crate::ReservationId;
 use crate::member::MemberId;
-use crate::reservation::ReservationId;
 
 /// A copy arrived on the shelf, ready to be lent.
 #[derive(Debug, Clone)]

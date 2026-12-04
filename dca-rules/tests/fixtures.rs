@@ -1063,6 +1063,7 @@ fn the_rules_follow_renamed_modules_and_suffixes() {
         "[DCA-HEX-009] alpha_application::common::Clock ",
         "[DCA-HEX-009] alpha_application::common::ThingRepoIndex ",
         "[DCA-TAC-001] alpha_domain::LedgerRoot ",
+        "[DCA-TAC-028] alpha_domain::Thing ",
         "[DCA-ADV-013] alpha_domain::ThingFactory ",
         "[DCA-NAM-001] alpha_application::rename_part::RenamePartUseCase ",
         "[DCA-NAM-003] alpha_application::rename_part::RenamePartContract ",
@@ -1151,13 +1152,65 @@ fn the_model_cut_reports_exactly_the_misplaced_types() {
     );
     assert_eq!(
         named("DCA-TAC-030"),
-        ["alpha_domain::model::bin", "alpha_domain::model::rack"]
+        [
+            "alpha_domain::model::bin",
+            "alpha_domain::model::bin",
+            "alpha_domain::model::rack",
+            "alpha_domain::model::rack",
+            "alpha_domain::model::rack"
+        ]
     );
-    assert_eq!(named("DCA-TAC-031"), ["alpha_domain::model"]);
+    assert_eq!(named("DCA-TAC-031"), vec!["alpha_domain::model"; 5]);
+    assert_eq!(
+        named("DCA-TAC-032"),
+        ["alpha_domain::model::Emptied", "alpha_domain::model::Noted"]
+    );
+    assert!(
+        violations(&ws, "DCA-TAC-032")
+            .iter()
+            .any(|v| v
+                .contains("several packages: alpha_domain::model::bin, alpha_domain::model::rack")),
+        "an event two aggregates raise is not reported as such"
+    );
+    assert_eq!(
+        named("DCA-TAC-033"),
+        ["alpha_domain::model::rack::EmptyBinSpecification"]
+    );
+    assert_eq!(
+        named("DCA-TAC-034"),
+        ["alpha_domain::model::bin::RackFactory"]
+    );
     assert!(
         !violations(&ws, "DCA-TAC-031")
             .iter()
-            .any(|v| v.contains("Rack")),
+            .any(|v| v.contains("model/mod.rs:13)")),
         "a re-export was reported"
     );
+}
+
+/// The model level is the crate root by default: an aggregate is a module at the crate root, a file
+/// or a folder; `pub mod` and `pub use` at the crate root pass, and a module `outside-model-modules`
+/// names is not part of the cut.
+#[test]
+fn the_crate_root_is_the_model_level_by_default() {
+    let ws = fixture("model-root");
+    let named = |id: &str| -> Vec<String> {
+        violations(&ws, id)
+            .iter()
+            .map(|v| v.split(' ').nth(1).unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(named("DCA-TAC-028"), ["alpha_domain::Loose"]);
+    assert!(named("DCA-TAC-029").is_empty());
+    assert!(named("DCA-TAC-030").is_empty());
+    assert_eq!(named("DCA-TAC-031"), ["alpha_domain"]);
+    assert!(
+        violations(&ws, "DCA-TAC-031")
+            .iter()
+            .all(|v| v.contains("bin::Bin")),
+        "a re-export or a module outside the model was reported"
+    );
+    assert_eq!(named("DCA-TAC-032"), ["alpha_domain::sizes::Racked"]);
+    assert!(named("DCA-TAC-033").is_empty());
+    assert!(named("DCA-TAC-034").is_empty());
 }

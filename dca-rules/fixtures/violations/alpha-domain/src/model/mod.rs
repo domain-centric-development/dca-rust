@@ -44,3 +44,39 @@ impl Entity for Stray {
 pub fn first_bin(bins: &[bin::Bin]) -> Option<&bin::Bin> {
     bins.first()
 }
+
+/// DCA-TAC-032: an event only `bin` raises, declared at the model level.
+#[derive(Debug, Clone)]
+pub struct Emptied {
+    at: Timestamp,
+}
+impl DomainEvent for Emptied {
+    fn event_id(&self) -> EventId { todo!() }
+    fn occurred_on(&self) -> Timestamp { self.at }
+}
+
+/// DCA-TAC-032: an event `bin` and `rack` both raise - through an associated function and a
+/// variant. Its own constructor does not count.
+#[derive(Debug, Clone)]
+pub enum Noted {
+    Up,
+    Down,
+}
+impl Noted {
+    pub fn now() -> Self { Noted::Up }
+}
+impl DomainEvent for Noted {
+    fn event_id(&self) -> EventId { todo!() }
+    fn occurred_on(&self) -> Timestamp { todo!() }
+}
+
+/// DCA-TAC-033/034: over two aggregates - a domain service in review, not checked.
+pub struct PairSpecification;
+impl PairSpecification {
+    pub fn holds(&self, bin: &bin::Bin, rack: &rack::Rack) -> bool { true }
+}
+pub struct PairFactory;
+impl Factory for PairFactory {}
+impl PairFactory {
+    pub fn build(&self) -> (bin::Bin, rack::Rack) { todo!() }
+}

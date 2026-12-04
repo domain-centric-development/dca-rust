@@ -236,7 +236,8 @@ incoming-module = "incoming"           # the incoming adapters in an adapters cr
 outgoing-module = "outgoing"           # the outgoing adapters
 shared-module = "shared"               # the shared output ports of an application crate
 web-module = "web"                     # server-rendered adapters below the incoming module
-model-module = "model"                 # the domain model in a domain crate, cut per aggregate below it
+model-module = ""                      # the model level of a domain crate; "" is the crate root
+outside-model-modules = []             # modules below the model level that are no part of the model
 event-consumer-module = "event"        # event consumers below the incoming module
 operation-containers = []              # application modules that only group operations
 use-case-grouping = "consistent"       # DCA-USE-014: consistent (flat or by feature), feature, or flat
@@ -248,6 +249,15 @@ store-suffix = "Store"
 factory-suffix = "Factory"
 specification-suffix = "Specification"
 ```
+
+**The model level is the crate root.** In a domain crate an aggregate is a module at the crate root — a file, or a
+folder once it grows — holding its root, its entities, the values only it uses, its factories, its domain events,
+the specifications over it and its failures; what several aggregates share sits in `lib.rs`, which declares the
+modules and re-exports what callers need (`pub mod`, `pub use` are no dependency). A module without a root is a
+concept module of the model. DCA-TAC-028…034 (experimental) check this cut. A project that keeps its model in one
+module names it (`model-module = "model"`: `crate::model::<aggregate>`); a module beside the aggregates that is no
+part of the model — domain services, read models, gateways — is named in `outside-model-modules` and left out of
+the cut.
 
 Java's controller suffixes have no counterpart: a Rust handler is a function the router registers, found through
 the `routers` preset, not by its name.

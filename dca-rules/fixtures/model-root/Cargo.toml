@@ -1,0 +1,9 @@
+# Never built: the cut of the model along aggregates at its default model level, the crate root.
+[workspace]
+resolver = "3"
+members = ["alpha-domain"]
+
+[workspace.metadata.dca]
+experimental = "all"
+# DCA-TAC-028…034: a module directly below the crate root that is no part of the model.
+outside-model-modules = ["service"]

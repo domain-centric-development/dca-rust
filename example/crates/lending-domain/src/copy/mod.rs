@@ -14,8 +14,8 @@ use dca_building_blocks::ddd::tactical::{
 };
 use kernel_domain::{CopyId, TitleId};
 
+use crate::ReservationId;
 use crate::member::MemberId;
-use crate::reservation::ReservationId;
 
 /// A copy that may be lent: the aggregate root over its loans.
 #[derive(Debug, Clone)]

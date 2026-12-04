@@ -1,31 +1,14 @@
 //! A member's reservation of a copy: it belongs to the member and is reached only through them.
 
 use dca_building_blocks::ddd::tactical::{
-    AggregateRoot, DomainEvent, DomainEvents, Entity, EventId, Id, Owned, Timestamp, Value,
+    AggregateRoot, DomainEvent, DomainEvents, Entity, EventId, Owned, Timestamp,
 };
 use kernel_domain::CopyId;
 
 use crate::failure::LendingFailure;
 use crate::member::MemberId;
 
-/// A reservation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ReservationId(u128);
-
-impl ReservationId {
-    /// The identity from its 128 bits.
-    pub const fn from_u128(bits: u128) -> ReservationId {
-        ReservationId(bits)
-    }
-
-    /// The 128 bits.
-    pub const fn as_u128(&self) -> u128 {
-        self.0
-    }
-}
-
-impl Value for ReservationId {}
-impl Id for ReservationId {}
+pub use crate::ReservationId;
 
 /// A member reserved a copy.
 #[derive(Debug, Clone)]

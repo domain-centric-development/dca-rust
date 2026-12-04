@@ -29,3 +29,23 @@ impl Entity for Slot {
 pub fn shelf_of(_bin: &Bin) -> Option<super::rack::Shelf> {
     None
 }
+
+/// DCA-TAC-032: the bin raises `Emptied` and `Noted`, and `Filled`, which sits beside it and passes.
+#[derive(Debug, Clone)]
+pub struct Filled;
+impl DomainEvent for Filled {
+    fn event_id(&self) -> EventId { todo!() }
+    fn occurred_on(&self) -> Timestamp { todo!() }
+}
+impl Bin {
+    pub fn empty(&self, at: Timestamp) -> (super::Emptied, super::Noted, Filled) {
+        (super::Emptied { at }, super::Noted::now(), Filled)
+    }
+}
+
+/// DCA-TAC-034: a factory of the rack aggregate, in the bin's module.
+pub struct RackFactory;
+impl Factory for RackFactory {}
+impl RackFactory {
+    pub fn build(&self) -> Option<super::rack::Rack> { None }
+}

@@ -9,7 +9,8 @@ pub use part::Part;
 use std::future::Future;
 
 use dca_building_blocks::ddd::tactical::{
-    AggregateRoot, DomainGateway, DomainService, Entity, EventId, Id, Owned, Timestamp, Value,
+    AggregateRoot, DomainGateway, DomainService, Entity, EventId, Factory, Id, Owned, Specification,
+    Timestamp, Value,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -198,5 +199,22 @@ impl Entity for Seal {
             Open(s) => &s.id,
             Broken(s) => &s.id,
         }
+    }
+}
+
+/// A factory of the aggregate, beside its root (DCA-TAC-034).
+pub struct ThingFactory;
+impl Factory for ThingFactory {}
+impl ThingFactory {
+    pub fn fresh(&self, id: ThingId, keeper: KeeperId, event: EventId, at: Timestamp) -> Thing {
+        Thing::create(id, keeper, event, at)
+    }
+}
+
+/// A specification over the aggregate, beside its root (DCA-TAC-033).
+pub struct ArchivedSpecification;
+impl Specification<Thing> for ArchivedSpecification {
+    fn is_satisfied_by(&self, candidate: &Thing) -> bool {
+        candidate.is_archived()
     }
 }

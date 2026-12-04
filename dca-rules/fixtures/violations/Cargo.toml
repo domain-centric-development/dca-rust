@@ -16,3 +16,5 @@ persistence-crates = ["vendor-sdk"]
 routers = ["axum", "actix-web"]
 # DCA-CYC-005: a module that only groups operations.
 operation-containers = ["usecases"]
+# DCA-TAC-028…034: the model level is a module of its own here, not the crate root.
+model-module = "model"

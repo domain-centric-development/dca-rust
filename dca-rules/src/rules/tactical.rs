@@ -1282,7 +1282,7 @@ pub(super) fn tac_027(ws: &Workspace) -> Vec<Violation> {
 
 // --- the cut of the domain model along aggregate boundaries ------------------------------------------
 
-/// The aggregate packages: (crate, sub-module of the model module) that hold an aggregate root.
+/// The aggregate packages: (crate, sub-module of the model level) that hold an aggregate root.
 fn aggregate_packages(ws: &Workspace) -> BTreeSet<(usize, String)> {
     ws.types_with_role("AggregateRoot")
         .filter(|d| !ws.is_building_block_decl(*d))
@@ -1291,13 +1291,10 @@ fn aggregate_packages(ws: &Workspace) -> BTreeSet<(usize, String)> {
 }
 
 fn sub_label(ws: &Workspace, (krate, sub): &(usize, String)) -> String {
-    format!(
-        "{}::{}::{sub}",
-        ws.crates[*krate].ident, ws.config.modules.model
-    )
+    format!("{}::{sub}", ws.model_label(*krate))
 }
 
-/// DCA-TAC-028: every aggregate root lives in a module of its own below the model module.
+/// DCA-TAC-028: every aggregate root lives in a module of its own below the model level.
 pub(crate) fn tac_028(ws: &Workspace) -> Vec<Violation> {
     let mut out = vec![];
     let mut by_package: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
@@ -1311,8 +1308,12 @@ pub(crate) fn tac_028(ws: &Workspace) -> Vec<Violation> {
                 ws,
                 "DCA-TAC-028",
                 d,
-                "the aggregate root sits directly in the model module; move it with its entities, \
-                 the values only it uses and its failures into a module of its own below the model module",
+                format!(
+                    "the aggregate root sits directly at the model level {}; move it with its entities, \
+                     the values only it uses, its factories, its domain events, the specifications over it \
+                     and its domain failures into a module of its own below the model level",
+                    ws.model_label(ws.modules[m].krate)
+                ),
             ));
         } else if let Some(sub) = ws.model_sub(m) {
             by_package.entry(sub).or_default().push(d);
@@ -1434,7 +1435,7 @@ pub(crate) fn tac_030(ws: &Workspace) -> Vec<Violation> {
                     "",
                     line,
                     format!(
-                        "`{text}` names `{}` of the aggregate module {}; move what both aggregates need into the model module and reference the other aggregate by its id",
+                        "`{text}` names `{}` of the aggregate module {}; move what both aggregates need up to the model level and reference the other aggregate by its id",
                         ws.target_name(&t),
                         sub_label(ws, &to)
                     ),
@@ -1445,7 +1446,8 @@ pub(crate) fn tac_030(ws: &Workspace) -> Vec<Violation> {
     out
 }
 
-/// DCA-TAC-031: the model module itself names nothing of a module below it; re-exports pass.
+/// DCA-TAC-031: the model level itself names nothing of a module below it; its `mod` declarations
+/// and re-exports pass.
 pub(crate) fn tac_031(ws: &Workspace) -> Vec<Violation> {
     let mut out = vec![];
     let mut seen = BTreeSet::new();
@@ -1466,13 +1468,255 @@ pub(crate) fn tac_031(ws: &Workspace) -> Vec<Violation> {
                     "",
                     line,
                     format!(
-                        "`{text}` names `{}` of the sub-module {}; move the type into the sub-module it serves, or the shared type up into the model module",
+                        "`{text}` names `{}` of the sub-module {}; move the type into the sub-module it serves, or the shared type up to the model level",
                         ws.target_name(&t),
                         sub_label(ws, &sub)
                     ),
                 ));
             }
         }
+    }
+    out
+}
+
+/// The aggregate package a module lies in, if it lies in one.
+fn package_of(
+    ws: &Workspace,
+    packages: &BTreeSet<(usize, String)>,
+    m: usize,
+) -> Option<(usize, String)> {
+    ws.model_sub(m).filter(|p| packages.contains(p))
+}
+
+/// The aggregate packages of the roots among `targets`.
+fn root_packages(
+    ws: &Workspace,
+    packages: &BTreeSet<(usize, String)>,
+    targets: impl IntoIterator<Item = Target>,
+) -> BTreeSet<(usize, String)> {
+    targets
+        .into_iter()
+        .filter_map(|t| match t {
+            Target::Decl(r) if ws.has_role(r, "AggregateRoot") && !ws.is_building_block_decl(r) => {
+                package_of(ws, packages, ws.decls[r].module)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn labels(ws: &Workspace, packages: &BTreeSet<(usize, String)>) -> String {
+    packages
+        .iter()
+        .map(|p| sub_label(ws, p))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The paths an item builds a value through: struct literals, called functions and plain
+/// expression paths (a unit struct, a unit variant, a tuple constructor named as a value).
+#[derive(Default)]
+struct Builds(Vec<syn::Path>);
+
+impl<'ast> syn::visit::Visit<'ast> for Builds {
+    fn visit_expr_struct(&mut self, e: &'ast syn::ExprStruct) {
+        self.0.push(e.path.clone());
+        syn::visit::visit_expr_struct(self, e);
+    }
+
+    fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
+        if e.qself.is_none() {
+            self.0.push(e.path.clone());
+        }
+        syn::visit::visit_expr_path(self, e);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        let (exprs, _) = crate::model::macro_args(mac);
+        for e in &exprs {
+            <Self as syn::visit::Visit<'_>>::visit_expr(self, e);
+        }
+    }
+}
+
+/// The domain event a built path constructs: the event itself (a struct literal, a unit or tuple
+/// struct), or a path below it (an enum variant, an associated function `Event::f`).
+fn built_event(ws: &Workspace, m: usize, path: &syn::Path) -> Option<usize> {
+    let is_event = |t: Option<Target>| match t {
+        Some(Target::Decl(d)) if ws.has_role(d, "DomainEvent") && !ws.is_building_block_decl(d) => {
+            Some(d)
+        }
+        _ => None,
+    };
+    if let Some(d) = is_event(ws.resolve_path(m, path)) {
+        return Some(d);
+    }
+    if path.segments.len() < 2 {
+        return None;
+    }
+    let mut owner = path.clone();
+    owner.segments.pop();
+    owner.segments.pop_punct();
+    is_event(ws.resolve_path(m, &owner))
+}
+
+/// DCA-TAC-032: a domain event lives in the package of the aggregate that raises it.
+pub(crate) fn tac_032(ws: &Workspace) -> Vec<Violation> {
+    use syn::visit::Visit;
+    let packages = aggregate_packages(ws);
+    let mut raisers: BTreeMap<usize, BTreeSet<(usize, String)>> = BTreeMap::new();
+    for m in ws.project_modules() {
+        let Some(package) = package_of(ws, &packages, m) else {
+            continue;
+        };
+        for (i, item) in ws.modules[m].items.iter().enumerate() {
+            let own = ws
+                .impls
+                .iter()
+                .find(|imp| imp.module == m && imp.item == i)
+                .and_then(|imp| imp.self_decl);
+            let mut builds = Builds::default();
+            builds.visit_item(item);
+            for p in &builds.0 {
+                if let Some(e) = built_event(ws, m, p)
+                    && own != Some(e)
+                    && (0..ws.decls.len())
+                        .find(|d| ws.decls[*d].module == m && ws.decls[*d].item == i)
+                        != Some(e)
+                {
+                    raisers.entry(e).or_default().insert(package.clone());
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for d in ws.types_with_role("DomainEvent") {
+        let m = ws.decls[d].module;
+        if ws.is_building_block_decl(d) || !ws.in_model(m) {
+            continue;
+        }
+        let krate = ws.modules[m].krate;
+        let by: BTreeSet<(usize, String)> = raisers
+            .get(&d)
+            .map(|s| s.iter().filter(|(k, _)| *k == krate).cloned().collect())
+            .unwrap_or_default();
+        let message = match by.len() {
+            0 => None,
+            1 => {
+                let owner = by.iter().next().expect("one package");
+                (ws.model_sub(m).as_ref() != Some(owner)).then(|| {
+                    format!(
+                        "the domain event is raised by the aggregate in {}; move the event into the package of the aggregate that raises it",
+                        sub_label(ws, owner)
+                    )
+                })
+            }
+            _ => Some(format!(
+                "the domain event is raised by the aggregates of several packages: {}; an event two aggregates raise is two events",
+                labels(ws, &by)
+            )),
+        };
+        if let Some(message) = message {
+            out.push(at(ws, "DCA-TAC-032", d, message));
+        }
+    }
+    out
+}
+
+/// The one aggregate package `over` names, if it is exactly one; reports a selected type of the
+/// model level that sits outside it.
+fn one_aggregate(
+    ws: &Workspace,
+    rule: &'static str,
+    d: usize,
+    over: &BTreeSet<(usize, String)>,
+    hint: &str,
+) -> Option<Violation> {
+    let m = ws.decls[d].module;
+    let krate = ws.modules[m].krate;
+    let over: Vec<&(usize, String)> = over.iter().filter(|(k, _)| *k == krate).collect();
+    let [owner] = over.as_slice() else {
+        return None;
+    };
+    (ws.model_sub(m).as_ref() != Some(*owner)).then(|| {
+        at(
+            ws,
+            rule,
+            d,
+            format!(
+                "it belongs to the aggregate in {}; {hint}",
+                sub_label(ws, owner)
+            ),
+        )
+    })
+}
+
+/// DCA-TAC-033: a specification over one aggregate lives in that aggregate's package.
+pub(crate) fn tac_033(ws: &Workspace) -> Vec<Violation> {
+    let packages = aggregate_packages(ws);
+    let mut out = vec![];
+    for d in super::events::specifications(ws) {
+        let m = ws.decls[d].module;
+        if !ws.in_model(m) {
+            continue;
+        }
+        let mut targets = vec![];
+        for method in ws.methods(d) {
+            let generics = method.generics();
+            for p in method.params() {
+                targets.extend(ws.type_targets(method.module, p, &generics));
+            }
+        }
+        for imp in ws.impls.iter().filter(|i| i.self_decl == Some(d)) {
+            let syn::Item::Impl(item) = &ws.modules[imp.module].items[imp.item] else {
+                continue;
+            };
+            if let Some((_, path, _)) = &item.trait_
+                && let Some(last) = path.segments.last()
+                && let syn::PathArguments::AngleBracketed(args) = &last.arguments
+            {
+                for a in &args.args {
+                    if let syn::GenericArgument::Type(ty) = a {
+                        targets.extend(ws.type_targets(imp.module, ty, &[&item.generics]));
+                    }
+                }
+            }
+        }
+        let over = root_packages(ws, &packages, targets);
+        out.extend(one_aggregate(
+            ws,
+            "DCA-TAC-033",
+            d,
+            &over,
+            "move the specification into the package of the aggregate it tests",
+        ));
+    }
+    out
+}
+
+/// DCA-TAC-034: a factory of an aggregate lives in that aggregate's package.
+pub(crate) fn tac_034(ws: &Workspace) -> Vec<Violation> {
+    let packages = aggregate_packages(ws);
+    let mut out = vec![];
+    for d in ws.types_with_role("Factory") {
+        let m = ws.decls[d].module;
+        if ws.is_building_block_decl(d) || !ws.in_model(m) {
+            continue;
+        }
+        let mut targets = vec![];
+        for method in ws.methods(d) {
+            if let syn::ReturnType::Type(_, ty) = &method.sig.output {
+                targets.extend(ws.type_targets(method.module, ty, &method.generics()));
+            }
+        }
+        let over = root_packages(ws, &packages, targets);
+        out.extend(one_aggregate(
+            ws,
+            "DCA-TAC-034",
+            d,
+            &over,
+            "move the factory into the package of the aggregate it builds",
+        ));
     }
     out
 }
