@@ -1122,3 +1122,42 @@ fn use_case_grouping_makes_one_depth_mandatory() {
     ws.config.use_case_grouping = dca_rules::UseCaseGrouping::Flat;
     assert!(violations(&ws, "DCA-USE-014").is_empty());
 }
+
+/// The cut of the model module (DCA-TAC-028…031): exactly the wrong placements are reported; a
+/// re-export in the model module and a name of the model module itself in an aggregate module pass.
+#[test]
+fn the_model_cut_reports_exactly_the_misplaced_types() {
+    let ws = fixture("violations");
+    let named = |id: &str| -> Vec<String> {
+        violations(&ws, id)
+            .iter()
+            .map(|v| v.split(' ').nth(1).unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(
+        named("DCA-TAC-028"),
+        [
+            "alpha_domain::model::Loose",
+            "alpha_domain::model::rack::Rack",
+            "alpha_domain::model::rack::Shelf"
+        ]
+    );
+    assert_eq!(
+        named("DCA-TAC-029"),
+        [
+            "alpha_domain::model::Stray",
+            "alpha_domain::model::bin::Slot"
+        ]
+    );
+    assert_eq!(
+        named("DCA-TAC-030"),
+        ["alpha_domain::model::bin", "alpha_domain::model::rack"]
+    );
+    assert_eq!(named("DCA-TAC-031"), ["alpha_domain::model"]);
+    assert!(
+        !violations(&ws, "DCA-TAC-031")
+            .iter()
+            .any(|v| v.contains("Rack")),
+        "a re-export was reported"
+    );
+}

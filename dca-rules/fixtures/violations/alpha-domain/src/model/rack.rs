@@ -1,0 +1,32 @@
+use dca_building_blocks::ddd::tactical::*;
+
+use super::SlotId;
+use crate::ThingEvent;
+
+/// DCA-TAC-028: two roots in one aggregate module; DCA-TAC-029: `Slot` sits in another one.
+pub struct Rack {
+    id: SlotId,
+    slots: Vec<super::bin::Slot>,
+}
+impl Entity for Rack {
+    type Id = SlotId;
+    fn id(&self) -> &SlotId { &self.id }
+}
+impl AggregateRoot for Rack {
+    type Event = ThingEvent;
+    fn domain_events(&self) -> &[ThingEvent] { &[] }
+    fn take_domain_events(&mut self) -> Vec<ThingEvent> { vec![] }
+}
+
+pub struct Shelf {
+    id: SlotId,
+}
+impl Entity for Shelf {
+    type Id = SlotId;
+    fn id(&self) -> &SlotId { &self.id }
+}
+impl AggregateRoot for Shelf {
+    type Event = ThingEvent;
+    fn domain_events(&self) -> &[ThingEvent] { &[] }
+    fn take_domain_events(&mut self) -> Vec<ThingEvent> { vec![] }
+}

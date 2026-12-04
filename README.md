@@ -236,6 +236,7 @@ incoming-module = "incoming"           # the incoming adapters in an adapters cr
 outgoing-module = "outgoing"           # the outgoing adapters
 shared-module = "shared"               # the shared output ports of an application crate
 web-module = "web"                     # server-rendered adapters below the incoming module
+model-module = "model"                 # the domain model in a domain crate, cut per aggregate below it
 event-consumer-module = "event"        # event consumers below the incoming module
 operation-containers = []              # application modules that only group operations
 use-case-grouping = "consistent"       # DCA-USE-014: consistent (flat or by feature), feature, or flat

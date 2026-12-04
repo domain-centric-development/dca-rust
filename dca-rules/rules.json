@@ -1003,6 +1003,70 @@
       "implemented": true
     },
     {
+      "set": "tactical",
+      "id": "DCA-TAC-028",
+      "title": "Every aggregate root lives in a package of its own below the model package",
+      "rationale": "The model package is cut along the consistency boundaries: one sub-package per aggregate holds its root, its entities, the values only it uses and its domain exceptions. A reader finds an aggregate by its package, and what belongs to two aggregates shows itself by sitting above them. Two roots in one package, or a root loose in the model package, blur the boundary the transaction keeps",
+      "selects": "Types that implement AggregateRoot in the model module of a domain crate - the module [workspace.metadata.dca] model-module names, model by default (crate::model) - or below it. A root outside the model module is not selected.",
+      "checks": "No selected root is declared in the model module itself, and no two roots share the module directly below the model module - their aggregate module (crate::model::<aggregate>, a file or an inline mod). A root deeper inside its aggregate module belongs to it. Each domain crate has its own model module. An empty selection passes.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "tactical",
+      "id": "DCA-TAC-029",
+      "title": "An entity lives in the package of its aggregate root",
+      "rationale": "An entity has no life outside its aggregate: the root guards its invariants and the repository loads and saves it with the root. Its place in the code says the same - the aggregate package of the root that holds it. An entity elsewhere reads as shared, and an entity two aggregates hold is one aggregate too many",
+      "selects": "Types that implement Entity but not AggregateRoot, declared in the model module of a domain crate or below it.",
+      "checks": "The owning root of an entity is the root whose fields hold it - through a field's type and its generic arguments, directly or through other entities it holds. An entity held by roots of one aggregate module is declared in that module or below it; an entity held by roots of two or more aggregate modules is reported; an entity no root holds is declared in an aggregate module - a module directly below the model module that holds a root. Roots declared in the model module itself hold nothing for this rule. An empty selection passes.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "tactical",
+      "id": "DCA-TAC-030",
+      "title": "A type in one aggregate package is not used by another aggregate package",
+      "rationale": "What one aggregate owns, another does not touch: the other aggregate is referenced by an identity, and an identity or a value two aggregates need belongs to both - it lives in the model package above them, the lowest common package. Domain events, domain services, read models, the application and the adapters span aggregates and may use any of them",
+      "selects": "Modules in an aggregate module - a module directly below the model module of a domain crate, at any depth, that declares a type implementing AggregateRoot.",
+      "checks": "No selected module names - by a use, inside function bodies included, or a path in its items - an item of another aggregate module of the same model module. A re-export (a use that is not private) passes on a name and is not read. Names of the model module itself, of concept modules (modules below it without a root) and of everything outside the model module pass. An empty selection passes.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "tactical",
+      "id": "DCA-TAC-031",
+      "title": "The model package itself depends on no aggregate or concept sub-package",
+      "rationale": "The model package holds what several aggregates share; the sub-packages build on it. A shared type that reaches down into one aggregate or concept module is not shared - it belongs to that package - and the dependency runs in a circle through the model",
+      "selects": "The model module of every domain crate itself - not the modules below it.",
+      "checks": "The module names - by a private use, inside function bodies included, or a path in its items - no item of a module below it, whether that module holds a root or not. Its mod declarations and its re-exports (pub use, pub(crate) use) pass: in Rust the model module declares its sub-modules and re-exports what callers outside the model need. An empty selection passes.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
       "set": "strategic",
       "id": "DCA-STR-001",
       "title": "Diagnostic: Display discovered bounded contexts",

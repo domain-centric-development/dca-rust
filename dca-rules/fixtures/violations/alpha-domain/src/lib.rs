@@ -490,3 +490,6 @@ impl Tag {
     pub fn new(text: &str, note: String) -> Self { todo!() }
     pub fn from_text<'a>(text: &'a str, note: std::string::String) -> Self { todo!() }
 }
+
+/// DCA-TAC-028…031: a model module cut against the aggregate boundaries.
+pub mod model;

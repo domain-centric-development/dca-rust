@@ -1,9 +1,10 @@
 //! Tactical rules: aggregates, entities, values, repositories and stores.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    at, field_label, field_targets, immutability, in_layer, is_kind, target_has_role, type_idents,
+    at, at_line, field_label, field_targets, immutability, in_layer, is_kind, target_has_role,
+    type_idents,
 };
 use crate::Violation;
 use crate::model::{DeclKind, Layer, Target, Workspace};
@@ -1273,6 +1274,203 @@ pub(super) fn tac_027(ws: &Workspace) -> Vec<Violation> {
                         method.name
                     )));
                 }
+            }
+        }
+    }
+    out
+}
+
+// --- the cut of the domain model along aggregate boundaries ------------------------------------------
+
+/// The aggregate packages: (crate, sub-module of the model module) that hold an aggregate root.
+fn aggregate_packages(ws: &Workspace) -> BTreeSet<(usize, String)> {
+    ws.types_with_role("AggregateRoot")
+        .filter(|d| !ws.is_building_block_decl(*d))
+        .filter_map(|d| ws.model_sub(ws.decls[d].module))
+        .collect()
+}
+
+fn sub_label(ws: &Workspace, (krate, sub): &(usize, String)) -> String {
+    format!(
+        "{}::{}::{sub}",
+        ws.crates[*krate].ident, ws.config.modules.model
+    )
+}
+
+/// DCA-TAC-028: every aggregate root lives in a module of its own below the model module.
+pub(crate) fn tac_028(ws: &Workspace) -> Vec<Violation> {
+    let mut out = vec![];
+    let mut by_package: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
+    for d in ws.types_with_role("AggregateRoot") {
+        let m = ws.decls[d].module;
+        if ws.is_building_block_decl(d) || !ws.in_model(m) {
+            continue;
+        }
+        if ws.is_model_itself(m) {
+            out.push(at(
+                ws,
+                "DCA-TAC-028",
+                d,
+                "the aggregate root sits directly in the model module; move it with its entities, \
+                 the values only it uses and its failures into a module of its own below the model module",
+            ));
+        } else if let Some(sub) = ws.model_sub(m) {
+            by_package.entry(sub).or_default().push(d);
+        }
+    }
+    for (sub, roots) in &by_package {
+        if roots.len() > 1 {
+            let names: BTreeSet<&str> = roots.iter().map(|d| ws.decl_name(*d)).collect();
+            for d in roots {
+                out.push(at(
+                    ws,
+                    "DCA-TAC-028",
+                    *d,
+                    format!(
+                        "the aggregate module {} holds several aggregate roots: {}; give each one a module of its own",
+                        sub_label(ws, sub),
+                        names.iter().copied().collect::<Vec<_>>().join(", ")
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// DCA-TAC-029: an entity lives in the module of the aggregate root that holds it.
+pub(crate) fn tac_029(ws: &Workspace) -> Vec<Violation> {
+    let packages = aggregate_packages(ws);
+    let is_entity = |d: usize| {
+        ws.has_role(d, "Entity")
+            && !ws.has_role(d, "AggregateRoot")
+            && matches!(ws.decls[d].kind, DeclKind::Struct | DeclKind::Enum)
+            && !ws.is_building_block_decl(d)
+    };
+    let mut holders: BTreeMap<usize, BTreeSet<(usize, String)>> = BTreeMap::new();
+    for root in ws.types_with_role("AggregateRoot") {
+        let m = ws.decls[root].module;
+        let Some(package) = ws.model_sub(m) else {
+            continue;
+        };
+        let mut open = vec![root];
+        let mut seen = BTreeSet::new();
+        while let Some(holder) = open.pop() {
+            if !seen.insert(holder) {
+                continue;
+            }
+            for (_, targets) in field_targets(ws, holder) {
+                for t in targets {
+                    if let Target::Decl(e) = t
+                        && is_entity(e)
+                    {
+                        holders.entry(e).or_default().insert(package.clone());
+                        open.push(e);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for d in (0..ws.decls.len()).filter(|d| is_entity(*d)) {
+        let m = ws.decls[d].module;
+        if !ws.in_model(m) {
+            continue;
+        }
+        let own = ws.model_sub(m);
+        let owners = holders.get(&d).cloned().unwrap_or_default();
+        let message = if owners.len() > 1 {
+            Some(format!(
+                "the entity is held by the aggregates of several modules: {}; an entity two aggregates need is a sign of a missing aggregate or of a value",
+                owners
+                    .iter()
+                    .map(|p| sub_label(ws, p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        } else if let Some(owner) = owners.iter().next() {
+            (own.as_ref() != Some(owner)).then(|| {
+                format!(
+                    "the entity is held by the aggregate root in {}; move it into that module",
+                    sub_label(ws, owner)
+                )
+            })
+        } else {
+            (!own.as_ref().is_some_and(|p| packages.contains(p))).then(|| {
+                "the entity is held by no aggregate root and sits in no aggregate module; move it into the module of the root it belongs to".to_string()
+            })
+        };
+        if let Some(message) = message {
+            out.push(at(ws, "DCA-TAC-029", d, message));
+        }
+    }
+    out
+}
+
+/// DCA-TAC-030: a module of one aggregate package names nothing of another aggregate package.
+pub(crate) fn tac_030(ws: &Workspace) -> Vec<Violation> {
+    let packages = aggregate_packages(ws);
+    let mut out = vec![];
+    let mut seen = BTreeSet::new();
+    for m in ws.project_modules() {
+        let Some(from) = ws.model_sub(m).filter(|p| packages.contains(p)) else {
+            continue;
+        };
+        for (t, line, text) in ws.used_targets(m) {
+            let Some(tm) = ws.target_module(&t) else {
+                continue;
+            };
+            let Some(to) = ws
+                .model_sub(tm)
+                .filter(|p| packages.contains(p) && *p != from)
+            else {
+                continue;
+            };
+            if seen.insert((m, line, text.clone())) {
+                out.push(at_line(
+                    ws,
+                    "DCA-TAC-030",
+                    m,
+                    "",
+                    line,
+                    format!(
+                        "`{text}` names `{}` of the aggregate module {}; move what both aggregates need into the model module and reference the other aggregate by its id",
+                        ws.target_name(&t),
+                        sub_label(ws, &to)
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// DCA-TAC-031: the model module itself names nothing of a module below it; re-exports pass.
+pub(crate) fn tac_031(ws: &Workspace) -> Vec<Violation> {
+    let mut out = vec![];
+    let mut seen = BTreeSet::new();
+    for m in ws.project_modules().filter(|m| ws.is_model_itself(*m)) {
+        let krate = ws.modules[m].krate;
+        for (t, line, text) in ws.used_targets(m) {
+            let Some(tm) = ws.target_module(&t) else {
+                continue;
+            };
+            let Some(sub) = ws.model_sub(tm).filter(|(k, _)| *k == krate) else {
+                continue;
+            };
+            if seen.insert((m, line, text.clone())) {
+                out.push(at_line(
+                    ws,
+                    "DCA-TAC-031",
+                    m,
+                    "",
+                    line,
+                    format!(
+                        "`{text}` names `{}` of the sub-module {}; move the type into the sub-module it serves, or the shared type up into the model module",
+                        ws.target_name(&t),
+                        sub_label(ws, &sub)
+                    ),
+                ));
             }
         }
     }

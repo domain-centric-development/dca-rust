@@ -334,6 +334,9 @@ pub struct Modules {
     pub shared: String,
     /// `web-module`: the server-rendered web adapters below the incoming module, `web` by default.
     pub web: String,
+    /// `model-module`: the domain model in a domain crate, `model` by default (Java's
+    /// `withModelSubpackage`). The cut rules DCA-TAC-028…031 read the modules below it.
+    pub model: String,
 }
 
 /// The name suffixes, from `[workspace.metadata.dca]`. Each is one non-empty identifier.
@@ -481,6 +484,7 @@ impl Config {
                 outgoing: name("outgoing-module", "outgoing")?,
                 shared: name("shared-module", "shared")?,
                 web: name("web-module", "web")?,
+                model: name("model-module", "model")?,
             },
             suffixes: Suffixes {
                 use_case: name("use-case-suffix", "UseCase")?,
@@ -1155,6 +1159,24 @@ impl Workspace {
         }
     }
 
+    /// Whether module `m` is the model module of a domain crate or lies below it.
+    pub fn in_model(&self, m: usize) -> bool {
+        self.module_layer(m) == Some(Layer::Domain)
+            && self.modules[m].path.first() == Some(&self.config.modules.model)
+    }
+
+    /// Whether module `m` is the model module of a domain crate itself.
+    pub fn is_model_itself(&self, m: usize) -> bool {
+        self.in_model(m) && self.modules[m].path.len() == 1
+    }
+
+    /// The sub-module directly below the model module that module `m` lies in, at any depth below,
+    /// as (crate, name).
+    pub fn model_sub(&self, m: usize) -> Option<(usize, String)> {
+        let path = &self.modules[m].path;
+        (self.in_model(m) && path.len() >= 2).then(|| (self.modules[m].krate, path[1].clone()))
+    }
+
     /// Whether module path `path` lies in the shared module of an application crate.
     pub fn in_shared(&self, path: &[String]) -> bool {
         path.first() == Some(&self.config.modules.shared)
@@ -1357,8 +1379,24 @@ impl Workspace {
     /// blocks included - and paths in its other items, the arguments of the macros
     /// [`PathCollector`] reads included.
     pub fn module_targets(&self, m: usize) -> Vec<(Target, usize, String)> {
+        self.targets_of(m, true)
+    }
+
+    /// [`Self::module_targets`] without the module's re-exports: a top-level `use` that is not
+    /// private only passes a name on, the module itself does not use it.
+    pub fn used_targets(&self, m: usize) -> Vec<(Target, usize, String)> {
+        self.targets_of(m, false)
+    }
+
+    fn targets_of(&self, m: usize, reexports: bool) -> Vec<(Target, usize, String)> {
         let mut out = vec![];
         for item in &self.modules[m].items {
+            if let syn::Item::Use(u) = item
+                && !reexports
+                && !matches!(u.vis, syn::Visibility::Inherited)
+            {
+                continue;
+            }
             let uses: Vec<syn::ItemUse> = match item {
                 syn::Item::Use(u) => vec![u.clone()],
                 other => nested_uses(other),
