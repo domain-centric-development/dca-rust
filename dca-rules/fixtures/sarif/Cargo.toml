@@ -5,4 +5,6 @@ members = ["alpha-domain"]
 
 [workspace.metadata.dca]
 disabled = ["DCA-STR-001"]
+# One rule that still finds something, one that holds although listed (it fails, so the entry is taken out).
+not-yet-held = { "DCA-ONI-003" = "Thing still carries a persistence derive", "DCA-ONI-001" = "listed, yet it holds" }
 sarif-path = "out/rules.sarif"

@@ -237,6 +237,15 @@ sarif-root = "."                       # paths in the file are relative to it; d
 `DCA_SARIF` (a path, or `off`) and `DCA_SARIF_ROOT` in the environment beat the table.
 
 Experimental rules run only where `[workspace.metadata.dca] experimental` names them (`"all"` for every one).
+A rule the workspace does not hold yet is listed with why, instead of being switched off: it still runs and lists
+what it finds without failing, and it fails once it finds nothing, so the entry is taken out and the rule cannot
+break again — a baseline per rule, shrinking as the code is brought in line:
+
+```toml
+[workspace.metadata.dca]
+not-yet-held = { "DCA-ONI-006" = "the journal and the hand-overs are still read in the domain" }
+```
+
 The same table configures what a rule selects by, framework crates only as presets: `routers` (`axum`,
 `actix-web`, `rocket`; none by default — the handler rules then select nothing), `transaction-types`,
 `persistence-crates`, `async-runtime-crates`, `authorization-extractors`, `authorization-layers`; each rule's

@@ -1,7 +1,7 @@
 //! The workspace as the rules see it: crates with their layer and dependencies, modules with their
 //! items, and an index that resolves paths and knows each type's building-block roles.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -266,6 +266,9 @@ pub struct Config {
     /// "all", or the experimental rule ids switched on.
     pub experimental: Experimental,
     pub disabled: BTreeSet<String>,
+    /// Rules the workspace does not hold yet, each with why: they run and list what they find without failing, and
+    /// fail once they find nothing, so the entry is taken out and the rule cannot break again.
+    pub not_yet_held: BTreeMap<String, String>,
     /// Crates a domain crate may depend on besides the building blocks and the shared kernel.
     pub domain_allowed_crates: BTreeSet<String>,
     pub building_blocks: String,
@@ -416,6 +419,15 @@ impl Config {
         let config = Config {
             experimental,
             disabled: list("disabled", &[]),
+            not_yet_held: v
+                .get("not-yet-held")
+                .and_then(|x| x.as_object())
+                .map(|o| {
+                    o.iter()
+                        .map(|(id, why)| (id.clone(), why.as_str().unwrap_or("").to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
             domain_allowed_crates: list("domain-allowed-crates", &[]),
             building_blocks: v
                 .get("building-blocks")

@@ -168,7 +168,20 @@ pub fn assert_rule(dir: &str, id: &str) {
             violations,
             informational: false,
         } => {
-            if !violations.is_empty() {
+            if let Some(why) = ws.config.not_yet_held.get(id) {
+                if violations.is_empty() {
+                    panic!(
+                        "[{id}] {title}: holds now - take it out of [workspace.metadata.dca] not-yet-held"
+                    );
+                }
+                for v in &violations {
+                    println!("{v}");
+                }
+                println!(
+                    "[{id}] {title}: not yet held, {} found - {why}",
+                    violations.len()
+                );
+            } else if !violations.is_empty() {
                 let lines: Vec<String> = violations.iter().map(ToString::to_string).collect();
                 panic!("[{id}] {title}\n{}\n", lines.join("\n"));
             }

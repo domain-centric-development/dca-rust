@@ -1475,3 +1475,16 @@ fn a_domain_that_reaches_outside_or_splits_lines_is_reported() {
         assert!(violations(&fixture("conforming"), id).is_empty(), "{id}");
     }
 }
+
+#[test]
+fn a_rule_not_yet_held_lists_what_it_finds_and_passes() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/sarif");
+    dca_rules::assert_rule(dir.to_str().unwrap(), "DCA-ONI-003");
+}
+
+#[test]
+#[should_panic(expected = "holds now - take it out of [workspace.metadata.dca] not-yet-held")]
+fn a_rule_not_yet_held_that_finds_nothing_fails_so_its_entry_goes() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/sarif");
+    dca_rules::assert_rule(dir.to_str().unwrap(), "DCA-ONI-001");
+}
