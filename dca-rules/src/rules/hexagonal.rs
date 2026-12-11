@@ -1209,3 +1209,65 @@ pub(super) fn hex_017(ws: &Workspace) -> Vec<Violation> {
     }
     out
 }
+
+/// Whether a target is a type of the medium a port reaches: anything of std's `fs`, `path`, `io`
+/// (its `Error` and `Result`, the `Read`/`Write`/`BufRead`/`Seek` traits, the readers and writers)
+/// or `net`.
+fn is_medium(t: &Target) -> bool {
+    matches!(t, Target::External { krate, path }
+        if krate == "std"
+            && path.first().is_some_and(|m| matches!(m.as_str(), "fs" | "path" | "io" | "net")))
+}
+
+/// DCA-HEX-023: no method of an output port - nor of a workspace trait an output port extends -
+/// names a type of the medium in a parameter, its return type or a bound of its generics.
+pub(super) fn hex_023(ws: &Workspace) -> Vec<Violation> {
+    use std::collections::BTreeSet;
+    let mut ports: BTreeSet<usize> = BTreeSet::new();
+    let mut todo: Vec<usize> = ws.traits_with_role("OutputPort").collect();
+    while let Some(p) = todo.pop() {
+        if !ports.insert(p) {
+            continue;
+        }
+        let syn::Item::Trait(t) = ws.item(p) else {
+            continue;
+        };
+        let m = ws.decls[p].module;
+        for b in &t.supertraits {
+            if let syn::TypeParamBound::Trait(tb) = b
+                && let Some(Target::Decl(s)) = ws.resolve_path(m, &tb.path)
+                && ws.decls[s].kind == DeclKind::Trait
+                && !ws.is_building_block_decl(s)
+            {
+                todo.push(s);
+            }
+        }
+    }
+    let mut out = vec![];
+    for p in ports {
+        for mm in ws.trait_methods(p) {
+            let generics = mm.generics();
+            let mut tys: Vec<&syn::Type> = mm.params();
+            if let syn::ReturnType::Type(_, ty) = &mm.sig.output {
+                tys.push(ty);
+            }
+            let mut named: BTreeSet<String> = BTreeSet::new();
+            for ty in tys {
+                for t in ws.type_targets(mm.module, ty, &generics) {
+                    if is_medium(&t) {
+                        named.insert(ws.target_name(&t));
+                    }
+                }
+            }
+            if !named.is_empty() {
+                let names: Vec<String> = named.iter().map(|n| format!("`{n}`")).collect();
+                let label = format!("{}::{}", ws.decl_name(p), mm.name);
+                out.push(at_line(ws, "DCA-HEX-023", mm.module, &label, mm.line, format!(
+                    "output port method `{label}` names {} - a port speaks the model; the adapter behind it reads and writes the medium and hands over the model",
+                    names.join(", ")
+                )));
+            }
+        }
+    }
+    out
+}

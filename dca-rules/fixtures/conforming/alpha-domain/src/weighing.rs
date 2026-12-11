@@ -26,3 +26,18 @@ pub enum Loading {
     Load,
     Unload,
 }
+
+/// A value that parses its own short notation, `A-12`: a split on '-' reads no document
+/// (DCA-ONI-006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grade(String);
+impl Value for Grade {}
+
+impl Grade {
+    pub fn new(code: &str) -> Option<Grade> {
+        let mut parts = code.splitn(2, '-');
+        let class = parts.next()?;
+        let rank: u32 = parts.next()?.parse().ok()?;
+        (!class.is_empty() && rank > 0).then(|| Grade(code.to_string()))
+    }
+}

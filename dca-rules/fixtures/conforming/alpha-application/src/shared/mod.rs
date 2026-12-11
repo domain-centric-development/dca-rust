@@ -146,3 +146,10 @@ pub struct ThingOverview {
 pub trait ThingOverviews: dca_building_blocks::hexagonal::port_out::Store {
     fn overview(&self) -> impl std::future::Future<Output = Option<ThingOverview>> + Send;
 }
+
+/// DCA-HEX-023: a port that speaks the model - the label it keeps, the labels it answers with, its
+/// own failure; the adapter behind it holds the file.
+pub trait LabelArchive: OutputPort {
+    fn keep(&self, label: &alpha_domain::thing::Label) -> Result<(), PortError>;
+    fn kept(&self) -> Result<Vec<alpha_domain::thing::Label>, PortError>;
+}

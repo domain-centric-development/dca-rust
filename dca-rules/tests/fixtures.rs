@@ -1403,3 +1403,75 @@ fn sarif_is_written_to_the_configured_path() {
     );
     std::fs::remove_dir_all(dir.join("out")).unwrap();
 }
+
+/// DCA-HEX-023: every method of `Documents` and of the `Opener` it extends that hands over the
+/// medium is reported - through `use`, generic arguments, a future's output, a generic bound, a
+/// trait object, a tuple; a method that speaks the model, and the project's own `Path`, pass.
+#[test]
+fn an_output_port_that_hands_over_the_medium_is_reported() {
+    let found = violations(&fixture("violations"), "DCA-HEX-023");
+    for (method, names) in [
+        ("Opener::open", "std::fs::File"),
+        ("Documents::locate", "std::path::PathBuf"),
+        ("Documents::read", "std::io::Result"),
+        ("Documents::lines", "std::io::BufRead"),
+        ("Documents::sink", "std::io::Write"),
+        ("Documents::peer", "std::net::SocketAddr"),
+    ] {
+        assert!(
+            found
+                .iter()
+                .any(|v| v.contains(method) && v.contains(names)),
+            "{method} naming {names} not reported: {found:?}"
+        );
+    }
+    assert!(
+        found.iter().any(|v| v.contains("std::path::Path`")),
+        "{found:?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|v| v.contains("Documents::route") || v.contains("Documents::count")),
+        "{found:?}"
+    );
+    assert!(violations(&fixture("conforming"), "DCA-HEX-023").is_empty());
+}
+
+/// DCA-ONI-005 and DCA-ONI-006: the domain's file, stdin, environment, clock and print are reported,
+/// and so are its `.lines()`, its split on a tab and on "\r\n"; a split on '-' and the test module
+/// pass.
+#[test]
+fn a_domain_that_reaches_outside_or_splits_lines_is_reported() {
+    let ws = fixture("violations");
+    let outside = violations(&ws, "DCA-ONI-005");
+    for named in [
+        "`std::fs`",
+        "`std::io::Read`",
+        "`std::io::stdin`",
+        "`std::env::var`",
+        "`std::time::SystemTime::now`",
+        "`println!`",
+    ] {
+        assert!(
+            outside.iter().any(|v| v.contains(named)),
+            "{named} not reported: {outside:?}"
+        );
+    }
+    assert!(!outside.iter().any(|v| v.contains("Path")), "{outside:?}");
+    let splits = violations(&ws, "DCA-ONI-006");
+    for call in [
+        "`.lines()`",
+        "`.splitn(..., '\\t')`",
+        "`.split(\"\\r\\n\")`",
+    ] {
+        assert!(
+            splits.iter().any(|v| v.contains(call)),
+            "{call} not reported: {splits:?}"
+        );
+    }
+    assert_eq!(splits.len(), 3, "{splits:?}");
+    for id in ["DCA-ONI-005", "DCA-ONI-006"] {
+        assert!(violations(&fixture("conforming"), id).is_empty(), "{id}");
+    }
+}

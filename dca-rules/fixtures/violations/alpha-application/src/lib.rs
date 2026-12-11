@@ -670,3 +670,30 @@ pub mod root_ports {
         fn record(&self, rack: &Rack);
     }
 }
+
+/// DCA-HEX-023: output ports that hand over the medium - a path, a file, a reader, the I/O failure,
+/// a socket address - through `use`, generic arguments, a future's output and a generic bound; the
+/// port it extends is read too. A type of the project's own named `Path` is no medium.
+pub mod medium {
+    use std::io;
+    use std::io::BufRead;
+    use std::path::PathBuf;
+
+    use dca_building_blocks::hexagonal::port_out::OutputPort;
+
+    pub struct Path;
+
+    pub trait Opener {
+        fn open(&self, at: &std::path::Path) -> std::fs::File;
+    }
+
+    pub trait Documents: OutputPort + Opener {
+        fn locate(&self) -> Option<Vec<PathBuf>>;
+        fn read(&self) -> impl std::future::Future<Output = io::Result<String>> + Send;
+        fn lines<R: BufRead>(&self, from: R) -> Vec<String>;
+        fn sink(&self) -> Box<dyn std::io::Write>;
+        fn peer(&self) -> (u8, std::net::SocketAddr);
+        fn route(&self) -> Path;
+        fn count(&self) -> u64;
+    }
+}

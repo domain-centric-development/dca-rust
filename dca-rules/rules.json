@@ -262,6 +262,38 @@
       "implemented": true
     },
     {
+      "set": "onion",
+      "id": "DCA-ONI-005",
+      "title": "The domain reaches nothing outside the process",
+      "rationale": "DCA-ONI-002 keeps frameworks out of the domain but lets the platform library in, and the platform library is where files, paths, sockets, processes, the environment and the system clock are. A domain that reads a file, asks the environment or the clock depends on the machine it runs on: it is neither deterministic nor testable without that machine. Time and the outside reach the domain through a port or as a value",
+      "selects": "Every module of every domain crate, the shared kernel's domain crate included. #[cfg(test)] items and test targets are not read. Layers are read from crates with a layer (one crate per layer); in the two-crate form - a context crate without a layer whose layers are top-level modules - this rule reads no layer.",
+      "checks": "No path names an item of std that reaches outside the process: anything in std::fs, std::path, std::net, std::process, std::env or std::io (std::io::stdout() and the readers and writers included), nor std::time::SystemTime or std::time::Instant - a use declaration or a path in a signature, a field or a body, resolved through the module's use declarations (an io::Result after use std::io; counts, a type of the project's own named Path does not). Nor does it call print!, println!, eprint!, eprintln! or dbg!, which write to the standard output or error. Each path is reported with what it names. A std::time::Duration, a date or an instant held as a value of the project's own, and core's and alloc's items pass; crates outside std are DCA-ONI-002's. The application and adapter crates are not selected. An empty selection passes. Paths are read from use declarations - those inside function bodies and blocks too, whose scope is approximated by the whole module - and from every other item, the arguments of vec!, matches!, assert!, assert_eq!, assert_ne!, debug_assert!, debug_assert_eq!, debug_assert_ne!, format!, write!, writeln!, print!, println!, eprint!, eprintln! and panic! parsed as expressions (and the pattern of matches!). Not seen: paths inside any other macro invocation, and arguments of those macros that do not parse as expressions.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "onion",
+      "id": "DCA-ONI-006",
+      "title": "The domain does not split text into lines (heuristic)",
+      "rationale": "Splitting text into lines is reading a document - the grammar of a file format, the work of the adapter that reads the medium and hands the domain its model. A domain that splits lines holds the document's text instead of the model, and every change of the format reaches it. A value object that parses its own short notation splits nothing into lines and passes",
+      "selects": "Every module of every domain crate, the shared kernel's domain crate included. #[cfg(test)] items and test targets are not read. Layers are read from crates with a layer (one crate per layer); in the two-crate form - a context crate without a layer whose layers are top-level modules - this rule reads no layer.",
+      "checks": "A heuristic over the method calls, whatever the receiver: no .lines() without arguments, and no split, splitn, rsplit, rsplitn, split_terminator or split_inclusive whose separator - the last argument - is the literal '\\n', \"\\n\", '\\t', \"\\t\" or \"\\r\\n\". A split on any other separator ('-', ',', a closure, a variable) passes: a value object parsing its own short notation splits nothing into lines. Calls inside the arguments of vec!, matches!, assert!, assert_eq!, assert_ne!, debug_assert!, debug_assert_eq!, debug_assert_ne!, format!, write!, writeln!, print!, println!, eprint!, eprintln! and panic! are read; a call in any other macro, a separator held in a constant or a variable, and the function form str::lines(text) are not seen. The application and adapter crates are not selected. An empty selection passes.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
       "set": "hexagonal",
       "id": "DCA-HEX-001",
       "title": "Classes from the domain should not access port adapters",
@@ -596,6 +628,22 @@
       "rationale": "An output port is one conversation the application holds with the outside - one aggregate's persistence or one external capability. When its methods fall into groups whose signatures share no domain type, the port serves unrelated concepts: each group changes for its own concept, every adapter implements both, and every caller depends on a concept it does not use. The size of the port is not the signal; the concepts its signatures name are",
       "selects": "Every trait of the workspace that carries the output-port role, the building blocks' own excluded, with the methods it declares. The domain types of a method are the structs and enums its parameters and its return type name - through Option, Result, Vec, references and every other generic argument - that sit in a domain crate or carry the AggregateRoot, Owned, Entity, Value, Id, DomainEvent or Specification role; primitives, String, std and other external types and the building blocks' types are none. A method of a supertrait is not read. Layers are read from crates with a layer (one crate per layer); in the two-crate form - a context crate without a layer whose layers are top-level modules - this rule reads no layer.",
       "checks": "The methods of each trait, linked when their signatures share a domain type, form at most one connected group. A port with one method passes; a method whose signature names no domain type is in no group, it neither links nor splits, nor does a method without parameters whose signature names identities only - the Id role, the implementation's own identity. A first-class collection - a type whose fields name exactly one other domain type, held in a Vec, VecDeque, LinkedList, BTreeSet, HashSet, BinaryHeap, slice or array - names its element type too. Rust has no overloads. Whether the one group is one purpose, and whether the port mirrors one implementation, is not checked - that is for the review.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "hexagonal",
+      "id": "DCA-HEX-023",
+      "title": "An output port carries no type of the medium it reaches",
+      "rationale": "A port is the domain's contract with the outside; it speaks the model - the aggregate, its values, a read model. A port that hands over the medium - a file, a path, a stream, a socket, the failure of reading one - leaves the translation from the medium into the model to its caller, and the caller is the application and in the end the domain: the adapter only moves bytes, the format's grammar moves inward. The adapter behind the port reads the medium and returns the model",
+      "selects": "Every trait of the workspace that carries the output-port role - repositories, stores, event publishers and every other output port alike; a trait with the DomainGateway role only is no output port and is not selected - the building blocks' own excluded, and every trait of the workspace such a port extends, with the methods each declares. Of each method its parameter types and its return type are read, every path in them - through references, tuples, slices, Option, Result, Vec, Box and every other generic argument, the Output of an impl Future or a dyn Future, the bounds of impl Trait and dyn Trait - and a generic parameter of the method or the trait stands for its bounds. A method of a building-block supertrait and an associated type of the trait are not read.",
+      "checks": "None of those paths names an item of the platform's file, path, stream or network API, nor the platform's I/O failure: anything in std::fs, std::path (Path, PathBuf), std::io (io::Error, io::Result, the Read, Write, BufRead and Seek traits, BufReader, BufWriter, Stdin, Stdout and the other readers and writers) or std::net. Paths are resolved through the module's use declarations: an io::Result after use std::io; counts, a type of the project's own named Path does not. Crates outside std (an async runtime's fs or io) are not checked. The implementations of the ports are not selected; an adapter reads and writes the medium freely. Each method that names such a type is reported with the types it names. An empty selection passes.",
       "implementation": "rust",
       "status": "enforced",
       "maturity": "experimental",

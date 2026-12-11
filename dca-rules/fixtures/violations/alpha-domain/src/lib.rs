@@ -508,3 +508,44 @@ impl Tag {
 
 /// DCA-TAC-028…031: a model module cut against the aggregate boundaries.
 pub mod model;
+
+/// DCA-ONI-005: the domain reads a file, the environment and the clock and prints; DCA-ONI-006: it
+/// splits a document into lines and tab fields. A code split on '-' passes, and so does the test
+/// module.
+pub mod document {
+    use std::fs;
+    use std::io::Read;
+
+    pub fn load(name: &str) -> String {
+        let mut text = fs::read_to_string(name).unwrap_or_default();
+        let _ = std::io::stdin().read_to_string(&mut text);
+        let _ = std::env::var("THING_HOME");
+        let _ = std::time::SystemTime::now();
+        println!("{text}");
+        text
+    }
+
+    pub fn rows(text: &str) -> Vec<Vec<String>> {
+        let mut rows = vec![];
+        for line in text.lines() {
+            rows.push(line.splitn(3, '\t').map(String::from).collect());
+        }
+        let _: Vec<&str> = text.split("\r\n").collect();
+        rows
+    }
+
+    pub fn code(text: &str) -> Vec<&str> {
+        text.split('-').collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::path::Path;
+
+        #[test]
+        fn reads() {
+            let _ = Path::new("thing").exists();
+            assert_eq!("a\nb".lines().count(), 2);
+        }
+    }
+}

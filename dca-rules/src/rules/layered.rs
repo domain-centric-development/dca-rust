@@ -241,3 +241,139 @@ pub(super) fn oni_004(ws: &Workspace) -> Vec<Violation> {
 pub(super) fn lay_001(_ws: &Workspace) -> Vec<Violation> {
     vec![]
 }
+
+/// Modules of the domain crates, the shared kernel's included.
+fn domain_modules(ws: &Workspace) -> Vec<usize> {
+    ws.project_modules()
+        .filter(|m| ws.module_layer(*m) == Some(Layer::Domain))
+        .collect()
+}
+
+/// What of std reaches outside the process: the file system, paths, the network, processes, the
+/// environment, standard input and output, and the system clock.
+fn reaches_outside(t: &crate::Target) -> bool {
+    let crate::Target::External { krate, path } = t else {
+        return false;
+    };
+    krate == "std"
+        && match path.first().map(String::as_str) {
+            Some("fs" | "path" | "net" | "process" | "env" | "io") => true,
+            Some("time") => matches!(
+                path.get(1).map(String::as_str),
+                Some("SystemTime" | "Instant")
+            ),
+            _ => false,
+        }
+}
+
+/// DCA-ONI-005: the domain names nothing of std that reaches outside the process, and writes
+/// nothing to the standard output or error.
+pub(super) fn oni_005(ws: &Workspace) -> Vec<Violation> {
+    /// The macros of std that write to the standard output or error.
+    #[derive(Default)]
+    struct Prints(Vec<(usize, String)>);
+    impl<'ast> syn::visit::Visit<'ast> for Prints {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let segs: Vec<String> = mac
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            let std_or_bare = segs.len() == 1 || (segs.len() == 2 && segs[0] == "std");
+            if let Some(name) = segs.last()
+                && std_or_bare
+                && matches!(
+                    name.as_str(),
+                    "print" | "println" | "eprint" | "eprintln" | "dbg"
+                )
+            {
+                self.0.push((
+                    syn::spanned::Spanned::span(&mac.path).start().line,
+                    format!("{name}!"),
+                ));
+            }
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+    let mut out = vec![];
+    for m in domain_modules(ws) {
+        let mut seen = BTreeSet::new();
+        for (t, line, text) in ws.module_targets(m) {
+            if reaches_outside(&t) && seen.insert(text.clone()) {
+                out.push(at_line(ws, "DCA-ONI-005", m, "", line, format!(
+                    "names `{text}` ({}) - the domain reaches nothing outside the process; files, the network, processes, the environment and the clock reach it through a port or as a value",
+                    ws.target_name(&t)
+                )));
+            }
+        }
+        let mut prints = Prints::default();
+        for item in &ws.modules[m].items {
+            syn::visit::Visit::visit_item(&mut prints, item);
+        }
+        for (line, name) in prints.0 {
+            out.push(at_line(ws, "DCA-ONI-005", m, "", line, format!(
+                "calls `{name}`, which writes to the standard output or error - the domain reaches nothing outside the process; what it has to say leaves it as a value or an event"
+            )));
+        }
+    }
+    out
+}
+
+/// The separators that split text into lines or tab fields.
+fn line_or_tab(e: &syn::Expr) -> Option<String> {
+    let syn::Expr::Lit(l) = e else {
+        return None;
+    };
+    match &l.lit {
+        syn::Lit::Char(c) if matches!(c.value(), '\n' | '\t') => Some(format!("{:?}", c.value())),
+        syn::Lit::Str(s) if matches!(s.value().as_str(), "\n" | "\t" | "\r\n") => {
+            Some(format!("{:?}", s.value()))
+        }
+        _ => None,
+    }
+}
+
+/// DCA-ONI-006 (heuristic): the domain splits no text into lines or tab fields - no `.lines()`, no
+/// `split` and its kin on a line break or a tab.
+pub(super) fn oni_006(ws: &Workspace) -> Vec<Violation> {
+    #[derive(Default)]
+    struct Splits(Vec<(usize, String)>);
+    impl<'ast> syn::visit::Visit<'ast> for Splits {
+        fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+            let name = mc.method.to_string();
+            let line = mc.method.span().start().line;
+            if name == "lines" && mc.args.is_empty() {
+                self.0.push((line, "`.lines()`".to_string()));
+            } else if matches!(
+                name.as_str(),
+                "split" | "splitn" | "rsplit" | "rsplitn" | "split_terminator" | "split_inclusive"
+            ) && let Some(sep) = mc.args.last().and_then(line_or_tab)
+            {
+                let lead = if mc.args.len() > 1 { "..., " } else { "" };
+                self.0.push((line, format!("`.{name}({lead}{sep})`")));
+            }
+            syn::visit::visit_expr_method_call(self, mc);
+        }
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let (exprs, _) = crate::model::macro_args(mac);
+            for e in &exprs {
+                self.visit_expr(e);
+            }
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+    let mut out = vec![];
+    for m in domain_modules(ws) {
+        let mut v = Splits::default();
+        for item in &ws.modules[m].items {
+            syn::visit::Visit::visit_item(&mut v, item);
+        }
+        for (line, what) in v.0 {
+            out.push(at_line(ws, "DCA-ONI-006", m, "", line, format!(
+                "calls {what}, splitting text into lines or tab fields - reading a document is the adapter's work; the domain receives the model"
+            )));
+        }
+    }
+    out
+}

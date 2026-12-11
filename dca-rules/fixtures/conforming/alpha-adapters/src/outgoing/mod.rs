@@ -146,3 +146,42 @@ pub mod reaction {
         }
     }
 }
+
+/// The archive in a file: the adapter reads and writes the medium - a path, the file system, the
+/// I/O failure, its lines - and hands the port the model (DCA-HEX-023).
+pub mod archive {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    use alpha_application::shared::LabelArchive;
+    use alpha_domain::thing::Label;
+    use dca_building_blocks::hexagonal::port_out::{OutputPort, PortError};
+
+    pub struct FileLabelArchive {
+        file: PathBuf,
+    }
+
+    impl FileLabelArchive {
+        pub fn at(dir: &Path) -> FileLabelArchive {
+            FileLabelArchive { file: dir.join("labels.txt") }
+        }
+
+        fn append(&self, text: &str) -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().append(true).create(true).open(&self.file)?;
+            writeln!(file, "{text}")
+        }
+    }
+
+    impl OutputPort for FileLabelArchive {}
+
+    impl LabelArchive for FileLabelArchive {
+        fn keep(&self, label: &Label) -> Result<(), PortError> {
+            self.append(&format!("{label:?}")).map_err(|e| PortError::new(e.to_string()))
+        }
+
+        fn kept(&self) -> Result<Vec<Label>, PortError> {
+            let text = std::fs::read_to_string(&self.file).map_err(|e| PortError::new(e.to_string()))?;
+            Ok(text.lines().filter_map(|line| Label::new(line).ok()).collect())
+        }
+    }
+}
