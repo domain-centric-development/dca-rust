@@ -277,7 +277,8 @@ specification-suffix = "Specification"
 
 **One building block per module.** A file holds at most one use case, one declared port or the implementation of one
 port, with the small types only it owns, and a crate's `lib.rs` declares and re-exports modules (DCA-RS-010,
-experimental). A type behind several ports stays one type, its impls in one file per port. A project with larger files
+experimental). A type behind several ports stays one type, its impls in one file per port; one port trait
+implemented for several type arguments (`DomainEventPublisher<A>` and `<B>`) is one port. A project with larger files
 lists the rule under `not-yet-held` and reads the findings as its work list.
 
 **The model level is the crate root.** In a domain crate an aggregate is a module at the crate root — a file, or a

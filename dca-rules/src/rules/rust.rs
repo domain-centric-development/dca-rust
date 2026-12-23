@@ -703,7 +703,8 @@ fn declared_blocks(ws: &Workspace, use_cases: &BTreeSet<usize>, out: &mut Blocks
     }
 }
 
-/// The adapters: per file, each type once for each port it implements there. A port and the ports it
+/// The adapters: per file, each type once for each port trait it implements there, whatever the
+/// type arguments. A port and the ports it
 /// extends are one (`Things: Repository<Thing>` with its `Repository<Thing>` impl).
 fn adapter_blocks(ws: &Workspace, use_cases: &BTreeSet<usize>, out: &mut Blocks) {
     let mut by_type: BTreeMap<usize, Vec<PortImpl>> = BTreeMap::new();
@@ -740,11 +741,18 @@ fn adapter_blocks(ws: &Workspace, use_cases: &BTreeSet<usize>, out: &mut Blocks)
                 .collect()
         };
         let maximal: Vec<bool> = (0..impls.len()).map(|i| covering(i).is_empty()).collect();
-        let mut here: BTreeMap<(PathBuf, PortKey), (usize, usize, String)> = BTreeMap::new();
-        for (i, p) in impls.iter().enumerate().filter(|(i, _)| maximal[*i]) {
+        // Keyed by the port trait without its arguments: `Publisher<A>` and `Publisher<B>` are one
+        // port's adapter.
+        let mut here: BTreeMap<(PathBuf, &str), (usize, usize, String)> = BTreeMap::new();
+        for (_, p) in impls.iter().enumerate().filter(|(i, _)| maximal[*i]) {
             let file = ws.modules[p.module].file.clone();
-            here.entry((file, p.key.clone()))
-                .or_insert((p.module, p.line, impls[i].label.clone()));
+            let found =
+                here.entry((file, p.key.0.as_str()))
+                    .or_insert((p.module, p.line, p.label.clone()));
+            // Named without arguments once the file holds it for several.
+            if found.2 != p.label {
+                found.2 = found.2.split('<').next().unwrap_or_default().to_string();
+            }
         }
         for (i, p) in impls.iter().enumerate() {
             if maximal[i] || p.marker {
@@ -754,13 +762,13 @@ fn adapter_blocks(ws: &Workspace, use_cases: &BTreeSet<usize>, out: &mut Blocks)
             let ports: Vec<usize> = covering(i).into_iter().filter(|&j| maximal[j]).collect();
             if ports
                 .iter()
-                .any(|&j| here.contains_key(&(file.clone(), impls[j].key.clone())))
+                .any(|&j| here.contains_key(&(file.clone(), impls[j].key.0.as_str())))
             {
                 continue;
             }
             if let Some(&j) = ports.first() {
                 here.insert(
-                    (file, impls[j].key.clone()),
+                    (file, impls[j].key.0.as_str()),
                     (p.module, p.line, impls[j].label.clone()),
                 );
             }
