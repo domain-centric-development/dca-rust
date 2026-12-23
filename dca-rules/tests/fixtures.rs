@@ -1502,7 +1502,7 @@ fn a_file_holding_two_building_blocks_or_an_entry_file_holding_one_is_reported()
     let expected = [
         (
             "alpha-adapters/src/lib.rs",
-            "1 building block in this file: `SystemClock` as `Clock` (line 11); an entry file",
+            "1 building block in this file: `SystemClock` as `Clock` (line 12); an entry file",
         ),
         (
             "alpha-adapters/src/together.rs",

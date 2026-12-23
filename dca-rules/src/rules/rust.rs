@@ -623,8 +623,14 @@ fn port_impl(ws: &Workspace, imp: &ImplInfo) -> Option<PortImpl> {
         .replace(" <", "<")
         .replace(" >", ">")
         .replace(" ,", ",");
+    // An impl over its own parameter (`impl<Q> UseCase<Q> for Decorator`) stands for every
+    // argument.
+    let args = type_args(ws, imp.module, path);
+    let open = args
+        .iter()
+        .any(|a| item.generics.type_params().any(|p| p.ident == a.as_str()));
     Some(PortImpl {
-        key: (trait_id(ws, target), Some(type_args(ws, imp.module, path))),
+        key: (trait_id(ws, target), (!open).then_some(args)),
         target: target.clone(),
         label,
         marker: ws

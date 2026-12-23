@@ -1,5 +1,6 @@
 mod split;
 mod together;
+mod decorator;
 mod one;
 mod two_types;
 
