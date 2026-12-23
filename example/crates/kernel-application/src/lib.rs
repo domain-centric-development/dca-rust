@@ -1,25 +1,15 @@
 //! The output ports every context's use cases share, and the vocabulary of event delivery: which
 //! listener a delivery goes to, in which order, and whether it arrived before.
 
-use dca_building_blocks::ddd::tactical::{EventId, Timestamp};
-use std::future::Future;
+use dca_building_blocks::ddd::tactical::EventId;
 
-use dca_building_blocks::hexagonal::port_out::{OutputPort, PortError, Store};
+mod clock;
+mod id_source;
+mod inbox;
 
-/// What time it is: the domain never reads a clock, the use case asks this port.
-pub trait Clock: OutputPort {
-    /// Now.
-    fn now(&self) -> Timestamp;
-}
-
-/// Fresh identities, for aggregates and for events.
-pub trait IdSource: OutputPort {
-    /// The bits of a new identity; the use case wraps them in the id type it needs.
-    fn next_id(&self) -> u128;
-
-    /// A new event identity.
-    fn next_event_id(&self) -> EventId;
-}
+pub use clock::Clock;
+pub use id_source::IdSource;
+pub use inbox::Inbox;
 
 /// The stable name of a listener that reacts after the commit: what the outbox records for a
 /// delivery still to make and the inbox for one made. It names what the listener does, not a type
@@ -73,15 +63,4 @@ pub enum Delivery {
     First,
     /// Received before: the listener has reacted already and does nothing.
     Repeated,
-}
-
-/// The record of the deliveries each listener received, kept in the listener's transaction so a
-/// rolled-back reaction is received again. Delivery is at least once; this is how a repeat is
-/// passed over. It appends and reads, so it is a store.
-pub trait Inbox: Store {
-    /// Records the delivery and answers whether it is new.
-    fn receive(
-        &mut self,
-        received: Received,
-    ) -> impl Future<Output = Result<Delivery, PortError>> + Send;
 }

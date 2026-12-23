@@ -9,54 +9,15 @@ use dca_building_blocks::ddd::tactical::DomainGateway;
 use dca_building_blocks::ddd::tactical::Entity;
 use dca_building_blocks::hexagonal::port_out::{DomainEventPublisher, OutputPort, PortError, Repository};
 
-#[derive(Default)]
-pub struct InMemoryThingRepository {
-    things: HashMap<ThingId, Thing>,
-}
+mod thing_repository;
+mod thing_events;
+mod things_view;
+mod part_catalog;
+pub use thing_repository::*;
+pub use thing_events::*;
+pub use things_view::*;
+pub use part_catalog::*;
 
-impl OutputPort for InMemoryThingRepository {}
-
-impl Repository<Thing> for InMemoryThingRepository {
-    async fn find_by_id(&mut self, id: &ThingId) -> Result<Option<Thing>, PortError> {
-        Ok(self.things.get(id).cloned())
-    }
-    async fn save(&mut self, thing: &Thing) -> Result<(), PortError> {
-        self.things.insert(thing.id().clone(), thing.clone());
-        Ok(())
-    }
-    async fn delete_by_id(&mut self, id: &ThingId) -> Result<(), PortError> {
-        self.things.remove(id);
-        Ok(())
-    }
-}
-
-impl ThingRepository for InMemoryThingRepository {
-    async fn find_by_id_for_keeper(&mut self, keeper: &KeeperId, id: &ThingId) -> Result<Option<Thing>, PortError> {
-        Ok(self.find_by_id(id).await?.filter(|thing| thing.keeper() == keeper))
-    }
-}
-
-/// The application's own repository trait, for the `&mut` a unit hands out.
-impl ThingRepository for &mut InMemoryThingRepository {
-    async fn find_by_id_for_keeper(&mut self, keeper: &KeeperId, id: &ThingId) -> Result<Option<Thing>, PortError> {
-        (**self).find_by_id_for_keeper(keeper, id).await
-    }
-}
-
-/// The events of the transaction, kept until it commits.
-#[derive(Default)]
-pub struct InMemoryThingEvents {
-    published: Vec<ThingEvent>,
-}
-
-impl OutputPort for InMemoryThingEvents {}
-
-impl DomainEventPublisher<ThingEvent> for InMemoryThingEvents {
-    async fn publish(&mut self, event: ThingEvent) -> Result<(), PortError> {
-        self.published.push(event);
-        Ok(())
-    }
-}
 
 /// The unit adding a part works with: the in-memory things and the events of the transaction.
 #[derive(Default)]
@@ -84,46 +45,12 @@ pub struct InMemoryRemoveThingUnit {
     things: HashMap<ThingId, Thing>,
 }
 
-/// The things as the transaction sees them, borrowed from the unit.
-pub struct InMemoryThings<'a> {
-    things: &'a mut HashMap<ThingId, Thing>,
-}
-
-impl OutputPort for InMemoryThings<'_> {}
-
-impl Repository<Thing> for InMemoryThings<'_> {
-    async fn find_by_id(&mut self, id: &ThingId) -> Result<Option<Thing>, PortError> {
-        Ok(self.things.get(id).cloned())
-    }
-    async fn save(&mut self, thing: &Thing) -> Result<(), PortError> {
-        let _ = thing;
-        Ok(())
-    }
-    async fn delete_by_id(&mut self, id: &ThingId) -> Result<(), PortError> {
-        self.things.remove(id);
-        Ok(())
-    }
-}
-
 impl TransactionUnit for InMemoryRemoveThingUnit {}
 
 impl RemoveThingUnit for InMemoryRemoveThingUnit {
     type Things<'a> = InMemoryThings<'a>;
     fn things(&mut self) -> InMemoryThings<'_> {
         InMemoryThings { things: &mut self.things }
-    }
-}
-
-/// The part catalogue, answered from a fixed list.
-pub struct FixedPartCatalog {
-    labels: Vec<Label>,
-}
-
-impl DomainGateway for FixedPartCatalog {}
-
-impl PartCatalog for FixedPartCatalog {
-    async fn lists(&self, label: &Label) -> bool {
-        self.labels.contains(label)
     }
 }
 

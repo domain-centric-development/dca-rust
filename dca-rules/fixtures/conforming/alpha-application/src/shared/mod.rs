@@ -2,23 +2,21 @@ use dca_building_blocks::ddd::tactical::{EventId, Timestamp};
 use dca_building_blocks::hexagonal::port_out::{OutputPort, PortError, Repository};
 use alpha_domain::thing::{KeeperId, PartId, Thing, ThingId};
 
-/// A thing belongs to its keeper: the scoped lookup takes the keeper first, the position is free.
-pub trait ThingRepository: Repository<Thing> {
-    fn find_by_id_for_keeper(
-        &mut self,
-        keeper: &KeeperId,
-        id: &ThingId,
-    ) -> impl std::future::Future<Output = Result<Option<Thing>, PortError>> + Send;
-}
+mod thing_repository;
+mod clock;
+mod id_source;
+mod part_names;
+mod reminders;
+mod thing_overviews;
+mod label_archive;
+pub use thing_repository::*;
+pub use clock::*;
+pub use id_source::*;
+pub use part_names::*;
+pub use reminders::*;
+pub use thing_overviews::*;
+pub use label_archive::*;
 
-pub trait Clock: OutputPort {
-    fn now(&self) -> Timestamp;
-}
-
-pub trait IdSource: OutputPort {
-    fn next_part_id(&self) -> PartId;
-    fn next_event_id(&self) -> EventId;
-}
 
 /// Declared by the repository port beside it: a number only the store can see is taken. The adapter
 /// returns it, the use case matches it.
@@ -62,11 +60,6 @@ impl core::fmt::Display for TooLate {
 }
 impl std::error::Error for TooLate {}
 impl dca_building_blocks::application::UseCaseFailure for TooLate {}
-
-/// Names a part, if the catalogue knows it: an `Option`, no failure to answer (DCA-ERR-010).
-pub trait PartNames: OutputPort {
-    fn name_of(&self, part: &PartId) -> Option<ThingId>;
-}
 
 pub fn direct<N: PartNames>(names: &N, part: &PartId) -> u8 {
     match names.name_of(part) {
@@ -133,23 +126,7 @@ pub async fn look_up_or_undo<R: ThingRepository>(
     }
 }
 
-/// DCA-TAC-035: a gateway takes the root's id only.
-pub trait Reminders: OutputPort {
-    fn remind(&self, thing: &ThingId);
-}
-
 /// DCA-TAC-035: a read model is no root; its store passes.
 pub struct ThingOverview {
     pub count: u64,
-}
-
-pub trait ThingOverviews: dca_building_blocks::hexagonal::port_out::Store {
-    fn overview(&self) -> impl std::future::Future<Output = Option<ThingOverview>> + Send;
-}
-
-/// DCA-HEX-023: a port that speaks the model - the label it keeps, the labels it answers with, its
-/// own failure; the adapter behind it holds the file.
-pub trait LabelArchive: OutputPort {
-    fn keep(&self, label: &alpha_domain::thing::Label) -> Result<(), PortError>;
-    fn kept(&self) -> Result<Vec<alpha_domain::thing::Label>, PortError>;
 }

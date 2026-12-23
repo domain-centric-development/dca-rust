@@ -1,8 +1,13 @@
 //! Rules only Rust needs.
 
-use super::{at, at_line, field_label, field_targets, target_has_role};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use quote::ToTokens;
+
+use super::{at, at_line, field_label, field_targets, target_has_role, type_key};
 use crate::Violation;
-use crate::model::{Layer, Target, Workspace};
+use crate::model::{DeclKind, ImplInfo, Layer, ROLES, Target, Workspace};
 
 const SHARED: &[&str] = &["Rc", "Arc", "Cell", "RefCell", "Mutex", "RwLock", "Weak"];
 
@@ -504,6 +509,314 @@ pub(super) fn rs_009(ws: &Workspace) -> Vec<Violation> {
                 }
             }
         }
+    }
+    out
+}
+
+// --- DCA-RS-010: one building block per module ----------------------------------------------------
+
+/// The marker roles that make a trait a port.
+const PORT_MARKS: &[&str] = &["InputPort", "OutputPort", "DomainGateway"];
+
+/// A port as an impl or a supertrait names it: the trait and its type arguments. `None` for the
+/// arguments matches any: a supertrait over the declaring trait's own parameter, or a marker's.
+type PortKey = (String, Option<Vec<String>>);
+
+/// One `impl <Port> for <Type>` of the workspace.
+struct PortImpl {
+    key: PortKey,
+    target: Target,
+    label: String,
+    /// The building block's marker alone: it declares the role and implements nothing.
+    marker: bool,
+    module: usize,
+    line: usize,
+}
+
+fn is_port(ws: &Workspace, t: &Target) -> bool {
+    PORT_MARKS.iter().any(|r| target_has_role(ws, t, r))
+}
+
+fn trait_id(ws: &Workspace, t: &Target) -> String {
+    match (ws.building_block(t), t) {
+        (Some(bb), _) => bb,
+        (None, Target::Decl(d)) => format!("#{d}"),
+        (None, other) => ws.target_name(other),
+    }
+}
+
+fn type_args(ws: &Workspace, m: usize, path: &syn::Path) -> Vec<String> {
+    match path.segments.last().map(|s| &s.arguments) {
+        Some(syn::PathArguments::AngleBracketed(a)) => a
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                syn::GenericArgument::Type(t) => Some(type_key(ws, m, t)),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn covers(ancestor: &PortKey, key: &PortKey) -> bool {
+    ancestor.0 == key.0 && (ancestor.1.is_none() || key.1.is_none() || ancestor.1 == key.1)
+}
+
+/// Every port `t` extends, transitively: the supertraits of a workspace trait, the roles a building
+/// block implies.
+fn extended(ws: &Workspace, t: &Target, seen: &mut BTreeSet<String>, out: &mut Vec<PortKey>) {
+    if let Some(bb) = ws.building_block(t) {
+        for (_, parents) in ROLES.iter().filter(|(n, _)| *n == bb) {
+            for p in *parents {
+                out.push((p.to_string(), None));
+                if let Some((_, grand)) = ROLES.iter().find(|(n, _)| n == p) {
+                    out.extend(grand.iter().map(|g| (g.to_string(), None)));
+                }
+            }
+        }
+        return;
+    }
+    let Target::Decl(d) = t else { return };
+    let syn::Item::Trait(item) = ws.item(*d) else {
+        return;
+    };
+    if !seen.insert(trait_id(ws, t)) {
+        return;
+    }
+    let m = ws.decls[*d].module;
+    let generics: BTreeSet<String> = item
+        .generics
+        .type_params()
+        .map(|p| p.ident.to_string())
+        .collect();
+    for b in &item.supertraits {
+        let syn::TypeParamBound::Trait(tb) = b else {
+            continue;
+        };
+        let Some(parent) = ws.resolve_path(m, &tb.path) else {
+            continue;
+        };
+        let args = type_args(ws, m, &tb.path);
+        let open = args.iter().any(|a| generics.contains(a));
+        out.push((trait_id(ws, &parent), (!open).then_some(args)));
+        extended(ws, &parent, seen, out);
+    }
+}
+
+fn port_impl(ws: &Workspace, imp: &ImplInfo) -> Option<PortImpl> {
+    let target = imp.trait_target.as_ref()?;
+    if !is_port(ws, target) {
+        return None;
+    }
+    let syn::Item::Impl(item) = &ws.modules[imp.module].items[imp.item] else {
+        return None;
+    };
+    let (_, path, _) = item.trait_.as_ref()?;
+    let label = path
+        .segments
+        .last()?
+        .to_token_stream()
+        .to_string()
+        .replace(" < ", "<")
+        .replace("< ", "<")
+        .replace(" <", "<")
+        .replace(" >", ">")
+        .replace(" ,", ",");
+    Some(PortImpl {
+        key: (trait_id(ws, target), Some(type_args(ws, imp.module, path))),
+        target: target.clone(),
+        label,
+        marker: ws
+            .building_block(target)
+            .is_some_and(|bb| PORT_MARKS.contains(&bb.as_str())),
+        module: imp.module,
+        line: item.impl_token.span.start().line,
+    })
+}
+
+/// A building block found in a file.
+struct Block {
+    line: usize,
+    what: String,
+}
+
+#[derive(Default)]
+struct Blocks(BTreeMap<PathBuf, Vec<Block>>);
+
+impl Blocks {
+    fn add(&mut self, ws: &Workspace, module: usize, line: usize, what: String) {
+        self.0
+            .entry(ws.modules[module].file.clone())
+            .or_default()
+            .push(Block { line, what });
+    }
+}
+
+fn selected(ws: &Workspace, m: usize) -> bool {
+    let c = &ws.crates[ws.modules[m].krate];
+    c.package != ws.config.building_blocks && c.layer.is_some()
+}
+
+/// The use cases and the declared ports. An input-port trait stands with a use case of its file,
+/// one each.
+fn declared_blocks(ws: &Workspace, use_cases: &BTreeSet<usize>, out: &mut Blocks) {
+    let mut cases: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+    for &d in use_cases {
+        let m = ws.decls[d].module;
+        cases.entry(ws.modules[m].file.clone()).or_default().push(d);
+        let what = format!("use case `{}`", ws.decl_name(d));
+        out.add(ws, m, ws.decls[d].line, what);
+    }
+    let mut inputs: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+    for d in ws
+        .trait_decls()
+        .filter(|d| selected(ws, ws.decls[*d].module))
+    {
+        if ws.has_role(d, "OutputPort") || ws.has_role(d, "DomainGateway") {
+            let what = format!("port `{}`", ws.decl_name(d));
+            out.add(ws, ws.decls[d].module, ws.decls[d].line, what);
+        } else if ws.has_role(d, "InputPort") {
+            let file = ws.modules[ws.decls[d].module].file.clone();
+            inputs.entry(file).or_default().push(d);
+        }
+    }
+    for (file, mut ports) in inputs {
+        let mut free = cases.get(&file).cloned().unwrap_or_default();
+        // First the ports a use case implements by name, then one for each use case left.
+        ports.retain(|p| {
+            let own = free
+                .iter()
+                .position(|c| ws.implements[*c].contains(&Target::Decl(*p)));
+            own.map(|i| free.remove(i)).is_none()
+        });
+        for p in ports.into_iter().skip(free.len()) {
+            let what = format!("input port `{}`", ws.decl_name(p));
+            out.add(ws, ws.decls[p].module, ws.decls[p].line, what);
+        }
+    }
+}
+
+/// The adapters: per file, each type once for each port it implements there. A port and the ports it
+/// extends are one (`Things: Repository<Thing>` with its `Repository<Thing>` impl).
+fn adapter_blocks(ws: &Workspace, use_cases: &BTreeSet<usize>, out: &mut Blocks) {
+    let mut by_type: BTreeMap<usize, Vec<PortImpl>> = BTreeMap::new();
+    for imp in &ws.impls {
+        let Some(d) = imp.self_decl else { continue };
+        if !matches!(ws.decls[d].kind, DeclKind::Struct | DeclKind::Enum)
+            || ws.is_building_block_decl(d)
+            || !selected(ws, imp.module)
+        {
+            continue;
+        }
+        let input_only = imp.trait_target.as_ref().is_some_and(|t| {
+            !target_has_role(ws, t, "OutputPort") && !target_has_role(ws, t, "DomainGateway")
+        });
+        if input_only && use_cases.contains(&d) {
+            continue;
+        }
+        if let Some(p) = port_impl(ws, imp) {
+            by_type.entry(d).or_default().push(p);
+        }
+    }
+    for (d, impls) in by_type {
+        let above: Vec<Vec<PortKey>> = impls
+            .iter()
+            .map(|p| {
+                let mut keys = vec![];
+                extended(ws, &p.target, &mut BTreeSet::new(), &mut keys);
+                keys
+            })
+            .collect();
+        let covering = |i: usize| -> Vec<usize> {
+            (0..impls.len())
+                .filter(|&j| above[j].iter().any(|a| covers(a, &impls[i].key)))
+                .collect()
+        };
+        let maximal: Vec<bool> = (0..impls.len()).map(|i| covering(i).is_empty()).collect();
+        let mut here: BTreeMap<(PathBuf, PortKey), (usize, usize, String)> = BTreeMap::new();
+        for (i, p) in impls.iter().enumerate().filter(|(i, _)| maximal[*i]) {
+            let file = ws.modules[p.module].file.clone();
+            here.entry((file, p.key.clone()))
+                .or_insert((p.module, p.line, impls[i].label.clone()));
+        }
+        for (i, p) in impls.iter().enumerate() {
+            if maximal[i] || p.marker {
+                continue;
+            }
+            let file = ws.modules[p.module].file.clone();
+            let ports: Vec<usize> = covering(i).into_iter().filter(|&j| maximal[j]).collect();
+            if ports
+                .iter()
+                .any(|&j| here.contains_key(&(file.clone(), impls[j].key.clone())))
+            {
+                continue;
+            }
+            if let Some(&j) = ports.first() {
+                here.insert(
+                    (file, impls[j].key.clone()),
+                    (p.module, p.line, impls[j].label.clone()),
+                );
+            }
+        }
+        for (module, line, label) in here.into_values() {
+            let what = format!("`{}` as `{label}`", ws.decl_name(d));
+            out.add(ws, module, line, what);
+        }
+    }
+}
+
+/// DCA-RS-010: a file holds at most one building block - a use case, a declared port, or what
+/// implements one port - and a crate's entry file holds none. Aggregates are DCA-TAC-028..034's.
+pub(super) fn rs_010(ws: &Workspace) -> Vec<Violation> {
+    let use_cases: BTreeSet<usize> = ws
+        .types_with_role("InputPort")
+        .filter(|&d| {
+            ws.layer_of_decl(d) == Some(Layer::Application) && !ws.is_building_block_decl(d)
+        })
+        .collect();
+    let mut blocks = Blocks::default();
+    declared_blocks(ws, &use_cases, &mut blocks);
+    adapter_blocks(ws, &use_cases, &mut blocks);
+    let entries: BTreeSet<PathBuf> = ws
+        .crates
+        .iter()
+        .filter_map(|c| c.root)
+        .map(|m| ws.modules[m].file.clone())
+        .collect();
+    let mut out = vec![];
+    for (file, mut found) in blocks.0 {
+        let entry = entries.contains(&file);
+        if found.len() < 2 && !entry {
+            continue;
+        }
+        found.sort_by(|a, b| a.line.cmp(&b.line).then(a.what.cmp(&b.what)));
+        // The module the file is: the outermost of those read from it.
+        let Some(module) = (0..ws.modules.len()).find(|&m| ws.modules[m].file == file) else {
+            continue;
+        };
+        let list = found
+            .iter()
+            .map(|b| format!("{} (line {})", b.what, b.line))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = match found.len() {
+            1 => "1 building block".to_string(),
+            n => format!("{n} building blocks"),
+        };
+        let remedy = if entry {
+            "an entry file declares and re-exports modules only; move each into a module of its own"
+        } else {
+            "a module holds one, with the small types only it owns"
+        };
+        out.push(at_line(
+            ws,
+            "DCA-RS-010",
+            module,
+            "",
+            found[0].line,
+            format!("{count} in this file: {list}; {remedy}"),
+        ));
     }
     out
 }

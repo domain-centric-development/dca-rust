@@ -4,8 +4,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dca_building_blocks::application::TransactionUnit;
-use dca_building_blocks::ddd::tactical::Entity;
-use dca_building_blocks::hexagonal::port_out::{OutputPort, PortError, Repository, Store};
 use kernel_adapters::outgoing::inbox::TransactionInbox;
 use kernel_adapters::outgoing::memory::{MemoryUnit, Staged};
 use kernel_adapters::outgoing::outbox::{Subscriptions, TransactionEvents};
@@ -14,13 +12,18 @@ use kernel_domain::CopyId;
 use lending_application::fulfil_reservation::FulfilReservationUnit;
 use lending_application::lend_copy::LendCopyUnit;
 use lending_application::reserve_copy::ReserveCopyUnit;
-use lending_application::shared::{
-    LendableCopyRepository, LoanLedger, LoanRecord, ReservationRepository,
-};
+use lending_application::shared::LoanRecord;
 use lending_application::shelve_copy::ShelveCopyUnit;
 use lending_domain::copy::{CopyEvent, LendableCopy};
-use lending_domain::member::MemberId;
 use lending_domain::reservation::{Reservation, ReservationEvent, ReservationId};
+
+mod copies;
+mod ledger;
+mod reservations;
+
+pub use copies::MemoryCopies;
+pub use ledger::MemoryLedger;
+pub use reservations::MemoryReservations;
 
 /// Lending's tables.
 #[derive(Debug, Clone, Default)]
@@ -44,88 +47,6 @@ impl LendingTables {
     /// How many loans the ledger records.
     pub fn loans_recorded(&self) -> usize {
         self.ledger.len()
-    }
-}
-
-/// The copies as a transaction sees them.
-pub struct MemoryCopies<'a> {
-    copies: &'a mut HashMap<CopyId, LendableCopy>,
-}
-
-impl OutputPort for MemoryCopies<'_> {}
-
-impl Repository<LendableCopy> for MemoryCopies<'_> {
-    async fn find_by_id(&mut self, id: &CopyId) -> Result<Option<LendableCopy>, PortError> {
-        Ok(self.copies.get(id).cloned())
-    }
-
-    async fn save(&mut self, copy: &LendableCopy) -> Result<(), PortError> {
-        self.copies.insert(*copy.id(), copy.clone());
-        Ok(())
-    }
-
-    async fn delete_by_id(&mut self, id: &CopyId) -> Result<(), PortError> {
-        self.copies.remove(id);
-        Ok(())
-    }
-}
-
-impl LendableCopyRepository for MemoryCopies<'_> {}
-
-/// The reservations as a transaction sees them.
-pub struct MemoryReservations<'a> {
-    reservations: &'a mut HashMap<ReservationId, Reservation>,
-}
-
-impl OutputPort for MemoryReservations<'_> {}
-
-impl Repository<Reservation> for MemoryReservations<'_> {
-    async fn find_by_id(&mut self, id: &ReservationId) -> Result<Option<Reservation>, PortError> {
-        Ok(self.reservations.get(id).cloned())
-    }
-
-    async fn save(&mut self, reservation: &Reservation) -> Result<(), PortError> {
-        self.reservations
-            .insert(*reservation.id(), reservation.clone());
-        Ok(())
-    }
-
-    async fn delete_by_id(&mut self, id: &ReservationId) -> Result<(), PortError> {
-        self.reservations.remove(id);
-        Ok(())
-    }
-}
-
-impl ReservationRepository for MemoryReservations<'_> {
-    async fn find_by_id_for_member(
-        &mut self,
-        id: &ReservationId,
-        member: &MemberId,
-    ) -> Result<Option<Reservation>, PortError> {
-        Ok(self
-            .reservations
-            .get(id)
-            .filter(|reservation| reservation.member() == member)
-            .cloned())
-    }
-}
-
-/// The ledger as a transaction sees it.
-pub struct MemoryLedger<'a> {
-    records: &'a mut Vec<LoanRecord>,
-}
-
-impl OutputPort for MemoryLedger<'_> {}
-impl Store for MemoryLedger<'_> {}
-
-impl LoanLedger for MemoryLedger<'_> {
-    async fn append(&mut self, record: LoanRecord) -> Result<(), PortError> {
-        self.records.push(record);
-        Ok(())
-    }
-
-    async fn loans_recorded_for(&mut self, member: &MemberId) -> Result<usize, PortError> {
-        Ok(self.records.iter().filter(|r| &r.member == member).count())
     }
 }
 

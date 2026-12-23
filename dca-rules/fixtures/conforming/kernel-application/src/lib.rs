@@ -1,6 +1,7 @@
 use dca_building_blocks::hexagonal::port_out::{Repository, Store};
 use kernel_domain::Ledger;
 
-pub trait LedgerRepository: Repository<Ledger> {}
-
-pub trait Archive: Store {}
+mod ledger_repository;
+mod archive;
+pub use ledger_repository::*;
+pub use archive::*;

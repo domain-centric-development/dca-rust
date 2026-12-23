@@ -6,12 +6,13 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dca_building_blocks::application::EventListener;
-use dca_building_blocks::ddd::tactical::{DomainEvent, IntegrationEvent};
-use dca_building_blocks::hexagonal::port_out::{
-    DomainEventPublisher, IntegrationEventPublisher, OutputPort, PortError,
-};
 use kernel_application::{ListenerId, OrderingKey};
+
+mod domain_events;
+mod integration_events;
+
+pub use domain_events::TransactionEvents;
+pub use integration_events::IntegrationOutbox;
 
 /// An event as the outbox keeps it: any event type, shared by the entries of its listeners.
 pub(crate) type Payload = Arc<dyn Any + Send + Sync>;
@@ -133,85 +134,5 @@ impl TransactionOutbox<'_> {
         order: Option<OrderingKey>,
     ) {
         locked(self.table).add(listener, order, Arc::new(event.clone()));
-    }
-}
-
-/// Publishes integration events through the transaction's outbox, one delivery per subscribed
-/// listener of another context: they leave the context only if the transaction commits.
-pub struct IntegrationOutbox<'a> {
-    outbox: TransactionOutbox<'a>,
-    subscriptions: &'a Subscriptions,
-}
-
-impl<'a> IntegrationOutbox<'a> {
-    /// The publisher over the transaction's table.
-    pub fn new(table: &'a Mutex<OutboxTable>, subscriptions: &'a Subscriptions) -> Self {
-        Self {
-            outbox: TransactionOutbox::new(table),
-            subscriptions,
-        }
-    }
-}
-
-impl OutputPort for IntegrationOutbox<'_> {}
-
-impl<E: IntegrationEvent> IntegrationEventPublisher<E> for IntegrationOutbox<'_> {
-    async fn publish(&mut self, event: E) -> Result<(), PortError> {
-        for listener in self.subscriptions.of::<E>() {
-            self.outbox.register(&event, *listener, None);
-        }
-        Ok(())
-    }
-}
-
-/// The domain event publisher a transaction unit hands out: it calls the listeners that react
-/// inside the transaction, handing each the transaction's ports `U`, then registers one outbox entry
-/// per listener that reacts after the commit, ordered by the key `ordering` reads from the event.
-pub struct TransactionEvents<'a, E, U = ()> {
-    outbox: TransactionOutbox<'a>,
-    unit: U,
-    reacting: Vec<&'a (dyn EventListener<E, U> + Send + Sync)>,
-    after_commit: &'a [ListenerId],
-    ordering: fn(&E) -> Option<OrderingKey>,
-}
-
-impl<'a, E: DomainEvent, U> TransactionEvents<'a, E, U> {
-    /// The publisher over the transaction's outbox, for the listeners subscribed to `E`; the
-    /// listeners that react inside the transaction reach its ports through `unit`.
-    pub fn new(
-        table: &'a Mutex<OutboxTable>,
-        subscriptions: &'a Subscriptions,
-        ordering: fn(&E) -> Option<OrderingKey>,
-        unit: U,
-    ) -> Self {
-        Self {
-            outbox: TransactionOutbox::new(table),
-            unit,
-            reacting: Vec::new(),
-            after_commit: subscriptions.of::<E>(),
-            ordering,
-        }
-    }
-
-    /// Adds a listener that reacts inside the transaction. It is built once and serves every
-    /// transaction; the publisher only borrows it.
-    pub fn reacting_with(mut self, listener: &'a (dyn EventListener<E, U> + Send + Sync)) -> Self {
-        self.reacting.push(listener);
-        self
-    }
-}
-
-impl<E, U> OutputPort for TransactionEvents<'_, E, U> {}
-
-impl<E: DomainEvent, U: Send> DomainEventPublisher<E> for TransactionEvents<'_, E, U> {
-    async fn publish(&mut self, event: E) -> Result<(), PortError> {
-        for listener in &self.reacting {
-            listener.on(&event, &mut self.unit).await?;
-        }
-        for listener in self.after_commit {
-            self.outbox
-                .register(&event, *listener, (self.ordering)(&event));
-        }
-        Ok(())
     }
 }

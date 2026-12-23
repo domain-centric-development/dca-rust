@@ -1,0 +1,7 @@
+# Never built: the rule suite reads it for DCA-RS-010, the cut of files into building blocks.
+[workspace]
+resolver = "3"
+members = ["alpha-application", "alpha-adapters"]
+
+[workspace.metadata.dca]
+experimental = "all"

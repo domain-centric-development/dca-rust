@@ -1,0 +1,12 @@
+[package]
+name = "alpha-adapters"
+version = "0.0.0"
+edition = "2024"
+
+[package.metadata.dca]
+context = "alpha"
+layer = "adapters"
+
+[dependencies]
+dca-building-blocks = { path = "../../../../dca-building-blocks" }
+alpha-application = { path = "../alpha-application" }

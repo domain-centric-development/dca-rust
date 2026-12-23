@@ -13,6 +13,10 @@ use dca_building_blocks::ddd::tactical::{
     Timestamp, Value,
 };
 
+mod part_catalog;
+pub use part_catalog::*;
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ThingId(u128);
 impl Value for ThingId {}
@@ -168,11 +172,6 @@ impl Thing {
 pub enum Hatch {
     Open,
     Closed,
-}
-
-/// The catalogue of the parts there are: a domain gateway, read-only, answered from outside.
-pub trait PartCatalog: DomainGateway {
-    fn lists(&self, label: &Label) -> impl Future<Output = bool> + Send;
 }
 
 /// An entity as a state machine: a pub enum whose variants each wrap a state with private fields,

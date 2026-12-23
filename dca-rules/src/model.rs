@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use cargo_metadata::{DependencyKind, MetadataCommand};
 use syn::spanned::Spanned;
@@ -654,6 +655,15 @@ fn role_closure(name: &str) -> Vec<String> {
     out
 }
 
+/// The glob questions of the lookup in progress, by (module, name, local globs): `None` while one is
+/// being answered. Modules that glob each other - `use super::*` below `pub use child::*` - would
+/// otherwise be asked again along every path between them. Emptied when the outermost question ends.
+#[derive(Debug, Default)]
+struct Asked {
+    open: usize,
+    answers: HashMap<(usize, String, bool), Option<Option<Target>>>,
+}
+
 /// The loaded workspace.
 #[derive(Debug)]
 pub struct Workspace {
@@ -674,6 +684,8 @@ pub struct Workspace {
     /// the module itself neither declares nor imports.
     local_scope: Vec<HashMap<String, Vec<Vec<String>>>>,
     local_globs: Vec<Vec<Vec<String>>>,
+    /// What the glob imports of one lookup were already asked.
+    asked: Mutex<Asked>,
     /// Roles of each decl: carried (a trait) or taken (a type implementing one).
     pub roles: Vec<BTreeSet<String>>,
     /// Every trait each type decl implements, as resolved.
@@ -708,6 +720,7 @@ impl Workspace {
             globs: vec![],
             local_scope: vec![],
             local_globs: vec![],
+            asked: Mutex::default(),
             roles: vec![],
             implements: vec![],
         };
@@ -1141,24 +1154,44 @@ impl Workspace {
     /// so it answers for any name; it is asked last. A glob over an enum brings in its variants and
     /// answers only for their names.
     fn lookup_glob(&self, m: usize, name: &str, depth: usize) -> Option<Target> {
-        self.glob_answer(m, &self.globs[m], name, depth)
+        self.glob_answer(m, false, name, depth)
     }
 
     /// A name a glob `use` inside a function body or a block brings in, asked after every other.
     fn lookup_local_glob(&self, m: usize, name: &str, depth: usize) -> Option<Target> {
-        self.glob_answer(m, &self.local_globs[m], name, depth)
+        self.glob_answer(m, true, name, depth)
     }
 
-    fn glob_answer(
-        &self,
-        m: usize,
-        globs: &[Vec<String>],
-        name: &str,
-        depth: usize,
-    ) -> Option<Target> {
+    fn glob_answer(&self, m: usize, local: bool, name: &str, depth: usize) -> Option<Target> {
+        let key = (m, name.to_string(), local);
+        {
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(answer) = asked.answers.get(&key) {
+                return answer.clone().flatten();
+            }
+            asked.answers.insert(key.clone(), None);
+            asked.open += 1;
+        }
+        let answer = self.ask_globs(m, local, name, depth);
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.open -= 1;
+        if asked.open == 0 {
+            asked.answers.clear();
+        } else {
+            asked.answers.insert(key, Some(answer.clone()));
+        }
+        answer
+    }
+
+    fn ask_globs(&self, m: usize, local: bool, name: &str, depth: usize) -> Option<Target> {
         if depth > 24 {
             return None;
         }
+        let globs = if local {
+            &self.local_globs[m]
+        } else {
+            &self.globs[m]
+        };
         for g in globs {
             if let Some(Target::Decl(d)) = self.resolve(m, g, depth + 1) {
                 if self.enum_has_variant(d, name) {

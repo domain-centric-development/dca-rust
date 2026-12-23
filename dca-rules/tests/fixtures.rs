@@ -1123,6 +1123,9 @@ fn the_rules_follow_renamed_modules_and_suffixes() {
         "[DCA-NAM-001] alpha_application::rename_part::RenamePartUseCase ",
         "[DCA-NAM-003] alpha_application::rename_part::RenamePartContract ",
         "[DCA-NAM-004] alpha_application::common::ThingRepoIndex ",
+        // The fixture keeps its types in the entry files.
+        "[DCA-RS-010] alpha_adapters ",
+        "[DCA-RS-010] alpha_application ",
     ];
     let mut unexpected: Vec<&String> = found
         .iter()
@@ -1487,4 +1490,50 @@ fn a_rule_not_yet_held_lists_what_it_finds_and_passes() {
 fn a_rule_not_yet_held_that_finds_nothing_fails_so_its_entry_goes() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/sarif");
     dca_rules::assert_rule(dir.to_str().unwrap(), "DCA-ONI-001");
+}
+
+/// DCA-RS-010: a file with two building blocks and an entry file with one are reported with what
+/// stands there; a use case with its input port, unit and types, one adapter's port written as
+/// several impls, and a type's ports cut into one file each pass; switched off, it does not run.
+#[test]
+fn a_file_holding_two_building_blocks_or_an_entry_file_holding_one_is_reported() {
+    let mut ws = fixture("blocks");
+    let found = violations(&ws, "DCA-RS-010");
+    let expected = [
+        (
+            "alpha-adapters/src/lib.rs",
+            "1 building block in this file: `SystemClock` as `Clock` (line 11); an entry file",
+        ),
+        (
+            "alpha-adapters/src/together.rs",
+            "2 building blocks in this file: `Both` as `Reading` (line 7), `Both` as `Writing` (line 8)",
+        ),
+        (
+            "alpha-adapters/src/two_types.rs",
+            "2 building blocks in this file: `Real` as `Reading` (line 6), `Fake` as `Reading` (line 10)",
+        ),
+        (
+            "alpha-application/src/add_and_load/mod.rs",
+            "2 building blocks in this file: port `Loader` (line 4), use case `LoadUseCase` (line 6)",
+        ),
+        (
+            "alpha-application/src/ports.rs",
+            "2 building blocks in this file: port `Clock` (line 4), port `Rates` (line 10)",
+        ),
+        (
+            "alpha-application/src/two_cases/mod.rs",
+            "2 building blocks in this file: use case `RenameUseCase` (line 3), use case `RemoveUseCase` (line 6)",
+        ),
+    ];
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    for (file, what) in expected {
+        assert!(
+            found.iter().any(|v| v.contains(file) && v.contains(what)),
+            "{file}: {what}\n{found:#?}"
+        );
+    }
+    assert!(violations(&fixture("conforming"), "DCA-RS-010").is_empty());
+    assert!(violations(&fixture("empty"), "DCA-RS-010").is_empty());
+    ws.config.experimental = dca_rules::model::Experimental::Only(Default::default());
+    assert!(matches!(run(&ws, "DCA-RS-010"), Outcome::NotSwitchedOn));
 }
