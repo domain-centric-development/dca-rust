@@ -281,6 +281,12 @@ experimental). A type behind several ports stays one type, its impls in one file
 implemented for several type arguments (`DomainEventPublisher<A>` and `<B>`) is one port. A project with larger files
 lists the rule under `not-yet-held` and reads the findings as its work list.
 
+**A store records and is read.** What a store hands out decides nothing: a type that comes out of one and answers a
+refusal is an aggregate without its root (DCA-RS-011, experimental). Nor does a store hand out a value and take it
+back, whatever the methods are called - that is a repository without its aggregate (DCA-RS-012, experimental).
+Appending entries and reading them as a collection passes; a cache or a handle that is meant to pass back is a plain
+output port.
+
 **The model level is the crate root.** In a domain crate an aggregate is a module at the crate root — a file, or a
 folder once it grows — holding its root, its entities, the values only it uses, its factories, its domain events,
 the specifications over it and its failures; what several aggregates share sits in `lib.rs`, which declares the

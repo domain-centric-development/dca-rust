@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use quote::ToTokens;
 
-use super::{at, at_line, field_label, field_targets, target_has_role, type_key};
+use super::{at, at_line, field_label, field_targets, own_methods, target_has_role, type_key};
 use crate::Violation;
-use crate::model::{DeclKind, ImplInfo, Layer, ROLES, Target, Workspace};
+use crate::model::{DeclKind, ImplInfo, Layer, MethodRef, ROLES, Target, Workspace};
 
 const SHARED: &[&str] = &["Rc", "Arc", "Cell", "RefCell", "Mutex", "RwLock", "Weak"];
 
@@ -831,6 +831,378 @@ pub(super) fn rs_010(ws: &Workspace) -> Vec<Violation> {
             found[0].line,
             format!("{count} in this file: {list}; {remedy}"),
         ));
+    }
+    out
+}
+
+// --- DCA-RS-011 and DCA-RS-012: a store records and is read ---------------------------------------
+
+/// The store traits of the project, each with the methods it declares and inherits from the
+/// workspace traits it extends, the trait that declares each.
+fn store_ports(ws: &Workspace) -> Vec<(usize, Vec<MethodRef<'_>>)> {
+    ws.traits_with_role("Store")
+        .filter(|&p| !ws.is_building_block_decl(p))
+        .map(|p| {
+            let mut seen = BTreeSet::new();
+            let mut queue = vec![p];
+            let mut methods = vec![];
+            while let Some(t) = queue.pop() {
+                if !seen.insert(t) {
+                    continue;
+                }
+                methods.extend(ws.trait_methods(t));
+                let syn::Item::Trait(item) = ws.item(t) else {
+                    continue;
+                };
+                for bound in &item.supertraits {
+                    if let syn::TypeParamBound::Trait(b) = bound
+                        && let Some(Target::Decl(s)) = ws.resolve_path(ws.decls[t].module, &b.path)
+                        && !ws.is_building_block_decl(s)
+                    {
+                        queue.push(s);
+                    }
+                }
+            }
+            (p, methods)
+        })
+        .collect()
+}
+
+/// The structs and enums of the project a type names, type aliases followed.
+fn named_types(
+    ws: &Workspace,
+    m: usize,
+    ty: &syn::Type,
+    generics: &[&syn::Generics],
+    seen: &mut BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for d in ws.type_decls_in(m, ty, generics) {
+        match ws.decls[d].kind {
+            DeclKind::Struct | DeclKind::Enum if !ws.is_building_block_decl(d) => {
+                out.insert(d);
+            }
+            DeclKind::TypeAlias if seen.insert(d) => {
+                if let syn::Item::Type(alias) = ws.item(d) {
+                    let module = ws.decls[d].module;
+                    out.extend(named_types(ws, module, &alias.ty, &[&alias.generics], seen));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn type_arguments(segment: &syn::PathSegment) -> Vec<&syn::Type> {
+    match &segment.arguments {
+        syn::PathArguments::AngleBracketed(a) => a
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                syn::GenericArgument::Type(t) => Some(t),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// What a future named by these bounds answers: the `Output` of `Future<Output = ..>`.
+fn future_output<'a>(
+    bounds: impl IntoIterator<Item = &'a syn::TypeParamBound>,
+) -> Option<&'a syn::Type> {
+    bounds.into_iter().find_map(|b| {
+        let syn::TypeParamBound::Trait(t) = b else {
+            return None;
+        };
+        let syn::PathArguments::AngleBracketed(a) = &t.path.segments.last()?.arguments else {
+            return None;
+        };
+        a.args.iter().find_map(|a| match a {
+            syn::GenericArgument::AssocType(at) if at.ident == "Output" => Some(&at.ty),
+            _ => None,
+        })
+    })
+}
+
+/// The values a signature's type hands over one at a time: through futures, `Result`'s success
+/// side, `Option`, smart pointers, references and tuples. A collection hands over no one value.
+/// `None` in the list stands for the unit type.
+fn single_values<'a>(ty: &'a syn::Type, out: &mut Vec<Option<&'a syn::Type>>) {
+    match ty {
+        syn::Type::Reference(r) => single_values(&r.elem, out),
+        syn::Type::Paren(p) => single_values(&p.elem, out),
+        syn::Type::Tuple(t) if t.elems.is_empty() => out.push(None),
+        syn::Type::Tuple(t) => t.elems.iter().for_each(|e| single_values(e, out)),
+        syn::Type::ImplTrait(i) => match future_output(&i.bounds) {
+            Some(output) => single_values(output, out),
+            None => out.push(Some(ty)),
+        },
+        syn::Type::TraitObject(o) => match future_output(&o.bounds) {
+            Some(output) => single_values(output, out),
+            None => out.push(Some(ty)),
+        },
+        syn::Type::Path(p) => {
+            let Some(last) = p.path.segments.last() else {
+                return;
+            };
+            let args = type_arguments(last);
+            match (last.ident.to_string().as_str(), args.first()) {
+                (
+                    "Result" | "Option" | "Box" | "Arc" | "Rc" | "Pin" | "BoxFuture"
+                    | "ScopedBoxFuture",
+                    Some(inner),
+                ) => single_values(inner, out),
+                _ => out.push(Some(ty)),
+            }
+        }
+        _ => out.push(Some(ty)),
+    }
+}
+
+fn success_values(m: &MethodRef<'_>) -> Vec<Option<syn::Type>> {
+    let syn::ReturnType::Type(_, ty) = &m.sig.output else {
+        return vec![None];
+    };
+    let mut out = vec![];
+    single_values(ty, &mut out);
+    out.into_iter().map(Option::<&syn::Type>::cloned).collect()
+}
+
+/// The value a type is, when it is one struct or enum of the project that a store could keep as a
+/// state: no identity, no event, no failure.
+fn state_value(ws: &Workspace, m: usize, ty: &syn::Type) -> Option<usize> {
+    let syn::Type::Path(p) = ty else {
+        return None;
+    };
+    let d = match ws.resolve_path(m, &p.path)? {
+        Target::Decl(d) => d,
+        _ => return None,
+    };
+    (matches!(ws.decls[d].kind, DeclKind::Struct | DeclKind::Enum)
+        && !ws.is_building_block_decl(d)
+        && !["Id", "DomainEvent", "IntegrationEvent", "PortFailure"]
+            .iter()
+            .any(|r| ws.has_role(d, r)))
+    .then_some(d)
+}
+
+/// A failure that states a refusal of the model or the project: not the failure of a port.
+fn refusing_failure(ws: &Workspace, d: usize) -> bool {
+    !ws.has_role(d, "PortFailure")
+        && (ws.has_role(d, "DomainFailure")
+            || (ws.layer_of_decl(d) == Some(Layer::Domain) && super::errors::is_error_type(ws, d)))
+}
+
+/// An enum one of whose variants carries a value with the Refusal role.
+fn carries_refusal(ws: &Workspace, d: usize) -> bool {
+    matches!(ws.item(d), syn::Item::Enum(_))
+        && field_targets(ws, d)
+            .iter()
+            .any(|(_, targets)| targets.iter().any(|t| target_has_role(ws, t, "Refusal")))
+}
+
+/// The types on the `Err` side of every `Result` a type names, a project's alias of `Result`
+/// followed.
+fn error_side(
+    ws: &Workspace,
+    m: usize,
+    ty: &syn::Type,
+    generics: &[&syn::Generics],
+    seen: &mut BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    struct Errors<'a>(Vec<&'a syn::Type>, Vec<&'a syn::Path>);
+    impl<'ast> syn::visit::Visit<'ast> for Errors<'ast> {
+        fn visit_type_path(&mut self, p: &'ast syn::TypePath) {
+            if let Some(last) = p.path.segments.last() {
+                if last.ident == "Result"
+                    && let Some(e) = type_arguments(last).get(1)
+                {
+                    self.0.push(e);
+                }
+                self.1.push(&p.path);
+            }
+            syn::visit::visit_type_path(self, p);
+        }
+    }
+    let mut found = Errors(vec![], vec![]);
+    syn::visit::Visit::visit_type(&mut found, ty);
+    let mut out = BTreeSet::new();
+    for e in found.0 {
+        out.extend(named_types(ws, m, e, generics, &mut BTreeSet::new()));
+    }
+    for path in found.1 {
+        if let Some(Target::Decl(d)) = ws.resolve_path(m, path)
+            && seen.insert(d)
+            && let syn::Item::Type(alias) = ws.item(d)
+        {
+            let module = ws.decls[d].module;
+            out.extend(error_side(ws, module, &alias.ty, &[&alias.generics], seen));
+        }
+    }
+    out
+}
+
+/// Whether a method only asks: through `&self`, with no argument, for something other than the value
+/// itself or nothing. Its failure says what is kept cannot be read, not that a change is refused.
+fn is_plain_query(ws: &Workspace, m: &MethodRef<'_>, d: usize) -> bool {
+    m.params().is_empty()
+        && m.sig
+            .receiver()
+            .is_some_and(|r| r.reference.is_some() && r.mutability.is_none())
+        && success_values(m).iter().all(|v| {
+            v.as_ref().is_some_and(|t| {
+                !matches!(t, syn::Type::Path(p) if p.path.is_ident("Self"))
+                    && !named_types(ws, m.module, t, &m.generics(), &mut BTreeSet::new())
+                        .contains(&d)
+            })
+        })
+}
+
+/// The refusal a method answers, if it answers one.
+fn refusal_of(ws: &Workspace, m: &MethodRef<'_>) -> Option<usize> {
+    let syn::ReturnType::Type(_, ty) = &m.sig.output else {
+        return None;
+    };
+    let generics = m.generics();
+    let errors = error_side(ws, m.module, ty, &generics, &mut BTreeSet::new());
+    if let Some(d) = errors.iter().find(|d| refusing_failure(ws, **d)) {
+        return Some(*d);
+    }
+    let named = named_types(ws, m.module, ty, &generics, &mut BTreeSet::new());
+    if let Some(d) = named
+        .iter()
+        .find(|d| ws.has_role(**d, "Refusal") || carries_refusal(ws, **d))
+    {
+        return Some(*d);
+    }
+    // A failure answered as a value to an argument is a verdict on it; a parameterless one is a
+    // failure the type keeps.
+    // A borrowed failure is a kept one as well.
+    if m.params().is_empty() || ty.to_token_stream().to_string().contains('&') {
+        return None;
+    }
+    let mut values = vec![];
+    single_values(ty, &mut values);
+    values
+        .into_iter()
+        .flatten()
+        .flat_map(|t| named_types(ws, m.module, t, &generics, &mut BTreeSet::new()))
+        .find(|d| refusing_failure(ws, *d))
+}
+
+/// DCA-RS-011: a type a store hands out has no method that judges a change.
+pub(super) fn rs_011(ws: &Workspace) -> Vec<Violation> {
+    let mut handed_out: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    for (port, methods) in store_ports(ws) {
+        for m in methods {
+            let syn::ReturnType::Type(_, ty) = &m.sig.output else {
+                continue;
+            };
+            for d in named_types(ws, m.module, ty, &m.generics(), &mut BTreeSet::new()) {
+                if !ws.has_role(d, "PortFailure") {
+                    handed_out
+                        .entry(d)
+                        .or_default()
+                        .insert(format!("`{}`", ws.decl_name(port)));
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for (d, ports) in handed_out {
+        let ports = ports.into_iter().collect::<Vec<_>>().join(", ");
+        for m in own_methods(ws, d, true) {
+            if !(m.public && m.has_receiver()) || is_plain_query(ws, &m, d) {
+                continue;
+            }
+            let Some(refusal) = refusal_of(ws, &m) else {
+                continue;
+            };
+            let name = ws.decl_name(d);
+            out.push(at_line(
+                ws,
+                "DCA-RS-011",
+                m.module,
+                &format!("{name}::{}", m.name),
+                m.line,
+                format!(
+                    "store {ports} hands out `{name}`, whose `{}` answers `{}` - what refuses a change is an aggregate: give it a root and a repository, or leave the store data that only answers questions",
+                    m.name,
+                    ws.decl_name(refusal)
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// DCA-RS-012: a store does not hand out one value and take it back.
+pub(super) fn rs_012(ws: &Workspace) -> Vec<Violation> {
+    let mut out = vec![];
+    for (port, methods) in store_ports(ws) {
+        let mut read: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+        for m in &methods {
+            for ty in success_values(m).into_iter().flatten() {
+                if let Some(d) = state_value(ws, m.module, &ty) {
+                    read.entry(d).or_default().insert(&m.name);
+                }
+            }
+        }
+        for (d, readers) in read {
+            let writers: Vec<&MethodRef<'_>> = methods
+                .iter()
+                .filter(|m| {
+                    let takes = m.params().iter().any(|p| {
+                        let mut values = vec![];
+                        single_values(p, &mut values);
+                        values
+                            .into_iter()
+                            .flatten()
+                            .any(|t| state_value(ws, m.module, t) == Some(d))
+                    });
+                    takes
+                        && success_values(m).iter().all(|v| {
+                            v.as_ref()
+                                .is_none_or(|t| state_value(ws, m.module, t) == Some(d))
+                        })
+                })
+                .collect();
+            let written: BTreeSet<&str> = writers.iter().map(|m| m.name.as_str()).collect();
+            // A method that only takes a value and answers it is no load of what was kept.
+            let loads: Vec<&str> = readers
+                .iter()
+                .copied()
+                .filter(|r| !written.contains(r))
+                .collect();
+            let Some(first) = writers.first() else {
+                continue;
+            };
+            if loads.is_empty() {
+                continue;
+            }
+            let quoted = |names: &mut dyn Iterator<Item = &str>| {
+                names
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let port_name = ws.decl_name(port);
+            out.push(at_line(
+                ws,
+                "DCA-RS-012",
+                first.module,
+                &format!("{port_name}::{}", first.name),
+                first.line,
+                format!(
+                    "store `{port_name}` hands out `{}` ({}) and takes it back ({}) - a state loaded, changed and written back is an aggregate: give it a root and a repository",
+                    ws.decl_name(d),
+                    quoted(&mut loads.into_iter()),
+                    quoted(&mut written.into_iter()),
+                ),
+            ));
+        }
     }
     out
 }
