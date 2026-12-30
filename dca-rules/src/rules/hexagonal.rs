@@ -746,36 +746,23 @@ pub(super) fn hex_021(ws: &Workspace) -> Vec<Violation> {
             syn::visit::visit_expr_method_call(self, mc);
         }
     }
-    let roots: Vec<usize> = ws
+    let roots: Vec<(usize, std::collections::BTreeSet<String>)> = ws
         .types_with_role("AggregateRoot")
         .filter(|d| !ws.is_building_block_decl(*d))
+        .map(|d| (d, mutating_methods(ws, d)))
+        .filter(|(_, mutating)| !mutating.is_empty())
         .collect();
     let mut out = vec![];
     for m in side_modules(ws, "outgoing", false) {
         for f in super::functions(ws, m) {
-            for d in &roots {
-                let mutating: std::collections::BTreeSet<String> = ws
-                    .methods(*d)
-                    .into_iter()
-                    .filter(|mm| {
-                        mm.receiver_mut()
-                            && mm
-                                .trait_target
-                                .as_ref()
-                                .is_none_or(|t| ws.building_block(t).is_none())
-                    })
-                    .map(|mm| mm.name)
-                    .collect();
-                if mutating.is_empty() {
-                    continue;
-                }
+            for (d, mutating) in &roots {
                 let receivers = super::Receivers::of(ws, m, &f, &|t| *t == Target::Decl(*d));
                 if receivers.is_empty() {
                     continue;
                 }
                 let mut v = Changes {
                     receivers: &receivers,
-                    mutating: &mutating,
+                    mutating,
                     found: vec![],
                 };
                 syn::visit::Visit::visit_block(&mut v, f.block);
@@ -790,6 +777,22 @@ pub(super) fn hex_021(ws: &Workspace) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// The names of the methods that change the aggregate `d`: `&mut self`, and none a building block
+/// declares.
+fn mutating_methods(ws: &Workspace, d: usize) -> std::collections::BTreeSet<String> {
+    ws.methods(d)
+        .into_iter()
+        .filter(|mm| {
+            mm.receiver_mut()
+                && mm
+                    .trait_target
+                    .as_ref()
+                    .is_none_or(|t| ws.building_block(t).is_none())
+        })
+        .map(|mm| mm.name)
+        .collect()
 }
 
 // --- one output port, one concept -----------------------------------------------------------------

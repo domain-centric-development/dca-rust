@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::{CatalogueEntry, Outcome, Violation, Workspace, catalogue, model, rules, run};
+use crate::{CatalogueEntry, Outcome, Violation, Workspace, catalogue, model, once, rules, run};
 
 /// A rule's state in one run, `properties.state` in SARIF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,11 @@ pub struct RuleRun {
 
 /// Runs every rule of the catalogue over a loaded workspace, in catalogue order.
 pub fn run_all(ws: &Workspace) -> Vec<RuleRun> {
+    run_all_by(|id| run(ws, id))
+}
+
+/// Every rule of the catalogue, each implemented one run through `run`.
+fn run_all_by(run: impl Fn(&str) -> Outcome) -> Vec<RuleRun> {
     catalogue()
         .iter()
         .map(|entry| {
@@ -55,7 +60,7 @@ pub fn run_all(ws: &Workspace) -> Vec<RuleRun> {
                     violations: vec![],
                 };
             }
-            let (state, violations) = match run(ws, &entry.id) {
+            let (state, violations) = match run(&entry.id) {
                 Outcome::Ran { violations, .. } => (RuleState::Enabled, violations),
                 Outcome::NotSwitchedOn => (RuleState::ExperimentalOff, vec![]),
                 Outcome::Disabled => (RuleState::Disabled, vec![]),
@@ -166,13 +171,19 @@ pub fn sarif_document(runs: &[RuleRun], root: &Path, completed: bool) -> Value {
 /// Violations do not fail it; it panics only when the workspace cannot be read or the file cannot
 /// be written.
 pub fn write_sarif(dir: &str) -> Option<PathBuf> {
-    let ws = Workspace::load(Path::new(dir))
-        .unwrap_or_else(|e| panic!("[SARIF] cannot load the workspace: {e}"));
-    let path = sarif_path(&ws)?;
-    let root = project_root(&ws);
-    let completed = ws.problems.is_empty();
-    let runs = if completed { run_all(&ws) } else { vec![] };
-    let doc = sarif_document(&runs, &root, completed);
+    let (path, doc, problems) = once::ask(dir, |read| {
+        let path = sarif_path(&read.ws)?;
+        let root = project_root(&read.ws);
+        let completed = read.ws.problems.is_empty();
+        let runs = if completed {
+            run_all_by(|id| read.run(id))
+        } else {
+            vec![]
+        };
+        let doc = sarif_document(&runs, &root, completed);
+        Some((path, doc, read.ws.problems.clone()))
+    })
+    .unwrap_or_else(|e| panic!("[SARIF] cannot load the workspace: {e}"))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .unwrap_or_else(|e| panic!("[SARIF] cannot create {}: {e}", parent.display()));
@@ -180,10 +191,10 @@ pub fn write_sarif(dir: &str) -> Option<PathBuf> {
     let text = serde_json::to_string_pretty(&doc).expect("SARIF serialises");
     std::fs::write(&path, text + "\n")
         .unwrap_or_else(|e| panic!("[SARIF] cannot write {}: {e}", path.display()));
-    if !completed {
+    if !problems.is_empty() {
         panic!(
             "[SARIF] files the suite could not read:\n{}",
-            ws.problems.join("\n")
+            problems.join("\n")
         );
     }
     println!("[SARIF] {}", path.display());

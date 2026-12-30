@@ -10,6 +10,18 @@
 //! dca_rules::dca_tests!();
 //! ```
 //!
+//! Run them with `cargo test`: one process reads the workspace once for every rule. `cargo nextest`
+//! starts a process per test, which reads it again each time. In a large workspace, let Cargo
+//! optimise the suite and its parser:
+//!
+//! ```toml
+//! [profile.dev.package]
+//! dca-rules.opt-level = 3
+//! proc-macro2.opt-level = 3
+//! serde_json.opt-level = 3
+//! syn.opt-level = 3
+//! ```
+//!
 //! Beside them it adds `dca_rules_sarif`, which runs every rule of the catalogue once and writes the
 //! run as SARIF 2.1.0 to `target/dca/rules.sarif` (see [`write_sarif`]).
 
@@ -19,11 +31,11 @@
 // run one rule); they are not part of the API a project uses and may change in any version.
 #[doc(hidden)]
 pub mod model;
+mod once;
 #[doc(hidden)]
 pub mod rules;
 mod sarif;
 
-use std::path::Path;
 use std::sync::OnceLock;
 
 pub use sarif::{RuleRun, RuleState, run_all, sarif_document, write_sarif};
@@ -99,7 +111,7 @@ pub fn entry(id: &str) -> Option<&'static CatalogueEntry> {
 }
 
 /// What running one rule produced.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Outcome {
     /// The rule ran; an informational rule lists its findings and never fails.
@@ -140,18 +152,23 @@ pub fn run(ws: &Workspace, id: &str) -> Outcome {
     }
 }
 
-/// Loads the workspace around `dir` and fails with every violation of `id`, one line each.
+/// Runs `id` over the workspace around `dir` and fails with every violation, one line each. The
+/// workspace is read once per process, however many rules ask for it.
 pub fn assert_rule(dir: &str, id: &str) {
-    let ws = Workspace::load(Path::new(dir))
-        .unwrap_or_else(|e| panic!("[{id}] cannot load the workspace: {e}"));
-    if !ws.problems.is_empty() {
-        panic!(
-            "[{id}] files the suite could not read:\n{}",
-            ws.problems.join("\n")
-        );
-    }
+    let rule = id.to_string();
+    let (outcome, not_yet_held) = once::ask(dir, move |read| {
+        if !read.ws.problems.is_empty() {
+            panic!(
+                "[{rule}] files the suite could not read:\n{}",
+                read.ws.problems.join("\n")
+            );
+        }
+        let why = read.ws.config.not_yet_held.get(&rule).cloned();
+        (read.run(&rule), why)
+    })
+    .unwrap_or_else(|e| panic!("[{id}] cannot load the workspace: {e}"));
     let title = entry(id).map(|e| e.title.as_str()).unwrap_or("");
-    match run(&ws, id) {
+    match outcome {
         Outcome::Ran {
             violations,
             informational: true,
@@ -168,7 +185,7 @@ pub fn assert_rule(dir: &str, id: &str) {
             violations,
             informational: false,
         } => {
-            if let Some(why) = ws.config.not_yet_held.get(id) {
+            if let Some(why) = not_yet_held {
                 if violations.is_empty() {
                     panic!(
                         "[{id}] {title}: holds now - take it out of [workspace.metadata.dca] not-yet-held"
