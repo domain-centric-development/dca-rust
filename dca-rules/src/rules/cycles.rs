@@ -48,7 +48,9 @@ fn cycles(
         }
         let mut reported: BTreeSet<Vec<String>> = BTreeSet::new();
         for start in edges.keys() {
-            // Depth-first search for a path back to `start`.
+            // Depth-first search for a path back to `start`, only over slices one leads through: without a cycle there
+            // is none, and nothing is walked. A cycle is found from its first slice, so the ones before it are done.
+            let back = leading_to(&edges, start);
             let mut stack = vec![(start.clone(), vec![start.clone()])];
             while let Some((node, path)) = stack.pop() {
                 for next in edges
@@ -78,7 +80,7 @@ fn cycles(
                                 format!("{what} form a cycle: {}", shown.join(" -> ")),
                             ));
                         }
-                    } else if !path.contains(&next) {
+                    } else if back.contains(&next) && !path.contains(&next) {
                         let mut p = path.clone();
                         p.push(next.clone());
                         stack.push((next, p));
@@ -88,6 +90,29 @@ fn cycles(
         }
     }
     out
+}
+
+/// The slices after `start` in name order from which a path over such slices leads to `start`.
+fn leading_to(
+    edges: &BTreeMap<String, BTreeMap<String, (usize, usize)>>,
+    start: &str,
+) -> BTreeSet<String> {
+    let mut sources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (from, targets) in edges {
+        for to in targets.keys() {
+            sources.entry(to).or_default().push(from);
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut open = vec![start];
+    while let Some(slice) = open.pop() {
+        for from in sources.get(slice).into_iter().flatten() {
+            if *from > start && found.insert(from.to_string()) {
+                open.push(from);
+            }
+        }
+    }
+    found
 }
 
 /// Whether slice `inner` is nested in slice `outer`.
@@ -196,4 +221,42 @@ pub(super) fn cyc_005(ws: &Workspace) -> Vec<Violation> {
         "use-case and feature modules",
         slice,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edges(of: &[(String, String)]) -> BTreeMap<String, BTreeMap<String, (usize, usize)>> {
+        let mut edges: BTreeMap<String, BTreeMap<String, (usize, usize)>> = BTreeMap::new();
+        for (from, to) in of {
+            edges
+                .entry(from.clone())
+                .or_default()
+                .insert(to.clone(), (0, 0));
+        }
+        edges
+    }
+
+    #[test]
+    fn slices_without_a_cycle_lead_nowhere_back() {
+        // Forty slices, each naming every later one: 2^38 paths, not one of them back.
+        let of: Vec<_> = (0..40)
+            .flat_map(|a| (a + 1..40).map(move |b| (format!("s{a:02}"), format!("s{b:02}"))))
+            .collect();
+        let edges = edges(&of);
+        assert!(edges.keys().all(|s| leading_to(&edges, s).is_empty()));
+    }
+
+    #[test]
+    fn a_slice_on_a_cycle_leads_back_to_its_first_slice_alone() {
+        let of = [("a", "b"), ("b", "c"), ("c", "a"), ("a", "d")]
+            .map(|(from, to)| (from.to_string(), to.to_string()));
+        let edges = edges(&of);
+        assert_eq!(
+            leading_to(&edges, "a"),
+            BTreeSet::from(["b".to_string(), "c".to_string()])
+        );
+        assert!(leading_to(&edges, "b").is_empty());
+    }
 }
