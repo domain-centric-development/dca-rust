@@ -697,3 +697,101 @@ pub mod medium {
         fn count(&self) -> u64;
     }
 }
+
+/// DCA-RS-011 and DCA-RS-012: a store records and is read. What it hands out judges no change, and a
+/// state is not read from it and handed back to it.
+pub mod recorded {
+    use dca_building_blocks::ddd::tactical::{DomainFailure, Id, Value};
+    use dca_building_blocks::application::Refusal;
+    use dca_building_blocks::hexagonal::port_out::Store;
+    use dca_building_blocks::PortError;
+
+    #[derive(Debug)]
+    pub struct Full;
+    impl std::error::Error for Full {}
+    impl DomainFailure for Full {}
+
+    pub type Judged<T> = Result<T, Full>;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct SheetId;
+    impl Value for SheetId {}
+    impl Id for SheetId {}
+
+    pub struct Sheet {
+        last: Option<Full>,
+    }
+    impl Sheet {
+        pub fn blank() -> Judged<Self> {
+            todo!()
+        }
+        pub fn parse(text: &str) -> Result<Self, Full> {
+            todo!()
+        }
+        pub fn filled(&self) -> bool {
+            todo!()
+        }
+        pub fn last_failure(&self) -> Option<&Full> {
+            self.last.as_ref()
+        }
+        pub fn failure_of(&self, row: u8) -> Option<&Full> {
+            todo!()
+        }
+        pub fn width(&self) -> Result<u8, Full> {
+            todo!()
+        }
+        pub fn seal(&self) -> Result<(), Full> {
+            todo!()
+        }
+        pub fn release(&self, by: u8) -> Release {
+            todo!()
+        }
+        pub fn fill(&self, row: u8) -> Result<Self, Full> {
+            todo!()
+        }
+        pub fn close(self) -> Judged<Self> {
+            todo!()
+        }
+        pub fn objection(&self, row: u8) -> Option<Full> {
+            todo!()
+        }
+        fn checked(&self) -> Result<(), Full> {
+            todo!()
+        }
+    }
+
+    pub struct NotHolder;
+    impl Refusal for NotHolder {}
+
+    pub enum Release {
+        Released,
+        Refused(NotHolder),
+    }
+
+    pub struct Line;
+
+    /// Loaded, changed and written back.
+    pub trait Sheets: Store {
+        fn sheet(
+            &self,
+            id: &SheetId,
+        ) -> impl std::future::Future<Output = Result<Option<(Sheet, u64)>, PortError>> + Send;
+        fn put(
+            &self,
+            sheet: &Sheet,
+        ) -> impl std::future::Future<Output = Result<(), PortError>> + Send;
+    }
+
+    /// Appended and queried: many are read, one is added.
+    pub trait Lines: Store {
+        fn lines(&self) -> Vec<Line>;
+        fn add(&self, line: &Line);
+        fn knows(&self, line: &Line) -> bool;
+    }
+
+    /// A pointer by identity is no state.
+    pub trait Current: Store {
+        fn current(&self) -> Option<SheetId>;
+        fn point_at(&self, id: SheetId);
+    }
+}

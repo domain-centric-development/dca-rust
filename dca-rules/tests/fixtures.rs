@@ -1537,3 +1537,60 @@ fn a_file_holding_two_building_blocks_or_an_entry_file_holding_one_is_reported()
     ws.config.experimental = dca_rules::model::Experimental::Only(Default::default());
     assert!(matches!(run(&ws, "DCA-RS-010"), Outcome::NotSwitchedOn));
 }
+
+/// DCA-RS-011: a method of a type a store hands out that answers a domain failure is reported with
+/// the port, the type, the method and its file; constructors, plain queries - one that fails to
+/// read what is kept included -, a getter of a kept failure and private methods are not; switched off, the rule does not run.
+#[test]
+fn a_type_a_store_hands_out_that_refuses_a_change_is_reported() {
+    let mut ws = fixture("violations");
+    let found = violations(&ws, "DCA-RS-011");
+    for (method, refusal) in [
+        ("fill", "Full"),
+        ("close", "Full"),
+        ("objection", "Full"),
+        ("release", "Release"),
+        ("seal", "Full"),
+    ] {
+        assert!(
+            found
+                .iter()
+                .any(|v| v.contains("alpha-application/src/lib.rs")
+                    && v.contains(&format!(
+                        "`Sheets` hands out `Sheet`, whose `{method}` answers `{refusal}`"
+                    ))),
+            "{method}: {found:#?}"
+        );
+    }
+    assert_eq!(found.len(), 5, "{found:#?}");
+    assert!(violations(&fixture("conforming"), "DCA-RS-011").is_empty());
+    assert!(violations(&fixture("empty"), "DCA-RS-011").is_empty());
+    ws.config.experimental = dca_rules::model::Experimental::Only(Default::default());
+    assert!(matches!(run(&ws, "DCA-RS-011"), Outcome::NotSwitchedOn));
+}
+
+/// DCA-RS-012: a store that hands out one value and takes it back is reported with both methods,
+/// whatever they are named; a collection read beside one value added and a pointer by identity are
+/// not; switched off, the rule does not run.
+#[test]
+fn a_store_that_hands_out_a_value_and_takes_it_back_is_reported() {
+    let mut ws = fixture("violations");
+    let found = violations(&ws, "DCA-RS-012");
+    assert!(
+        found
+            .iter()
+            .any(|v| v.contains("alpha-application/src/lib.rs")
+                && v.contains("`Sheets` hands out `Sheet` (`sheet`) and takes it back (`put`)")),
+        "{found:#?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|v| v.contains("`Lines`") || v.contains("`Current`")),
+        "{found:#?}"
+    );
+    assert!(violations(&fixture("conforming"), "DCA-RS-012").is_empty());
+    assert!(violations(&fixture("empty"), "DCA-RS-012").is_empty());
+    ws.config.experimental = dca_rules::model::Experimental::Only(Default::default());
+    assert!(matches!(run(&ws, "DCA-RS-012"), Outcome::NotSwitchedOn));
+}

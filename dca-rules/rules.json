@@ -2228,7 +2228,7 @@
       "enforcement": [
         "clippy"
       ],
-      "implemented": true
+      "implemented": false
     },
     {
       "set": "usecase",
@@ -2784,7 +2784,7 @@
       "enforcement": [
         "clippy"
       ],
-      "implemented": true
+      "implemented": false
     },
     {
       "set": "rust",
@@ -2858,6 +2858,38 @@
       "rationale": "Rust takes any number of types into one file and asks for no other cut, so each change lands where the code already is. A file then grows with every use case, port and adapter: it recompiles for each of them, parallel changes meet in it, and whoever changes one reads all. One module per building block, named for it, keeps the change where its subject is. Aggregates are cut by DCA-TAC-028..034.",
       "selects": "The source files of every crate that names a layer, inline modules counted with their file. Building blocks by their marker roles: use cases (structs and enums with the input-port role in an application crate), declared ports (traits with the InputPort, OutputPort or DomainGateway role) and adapters (an impl of such a trait for a struct or enum of the workspace, through & and &mut; a use case's input ports excepted). #[cfg(test)] items and test targets are not read.",
       "checks": "A file holds at most one of: a use case, a declared port, or the implementation of one port by one type. A crate's entry file (lib.rs, or main.rs without a library) holds none. An input-port trait stands with a use case of its file, one each. One port trait implemented by a type for several type arguments (DomainEventPublisher<A> and <B>) is one port. A port and the ports it extends are one (a trait Things: Repository<Thing> with the Repository<Thing> impl beside it); a marker impl implements nothing where the type implements a port that extends it. A type that implements several ports may stay one type, its impls in one file per port. Commands, results, failures, a transaction unit and other types without a port role are no building block and stand with their owner. Not seen: impls a macro writes, blanket impls over a type parameter, a port that carries no marker; listeners, services, factories and specifications are not counted.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "rust",
+      "id": "DCA-RS-011",
+      "title": "What a store hands out decides nothing",
+      "rationale": "A store records and is read; it is not where business rules live. A type that comes out of a store and refuses a change is an aggregate in all but name: its rules are asked of a copy that no transaction boundary guards, the write that follows goes through the port without them, and a second caller can skip them. Model the root and give it a repository; what stays in a store is data that only answers questions.",
+      "selects": "Every struct and enum of the workspace named by the return type of a method of a trait with the Store role - through futures, Result, Option, collections, tuples and type aliases; the methods of the workspace traits it extends included, the building blocks' own types and port failures excluded.",
+      "checks": "No public method of a selected type that takes a receiver (&self, &mut self or self; inherent or of a workspace trait) answers a refusal: a failure type - the DomainFailure role, or an error type of a domain crate that is no port failure - on the Err side of a Result, or bare or in an Option where the method takes an argument; a type with the Refusal role; or an enum with a variant carrying one. Constructors pass, and so does a plain query: a &self method without an argument that answers something other than the value or nothing - its failure says what is kept cannot be read; so does a parameterless getter of a kept failure. Each finding names the ports, the type, the method and its file. Not seen: a refusal told as a bool or a plain enum without these roles, a type behind a field of the handed-out type, a generic or associated type, a free function or a use case that decides about the value, and a plain output port without the store role.",
+      "implementation": "rust",
+      "status": "enforced",
+      "maturity": "experimental",
+      "category": "lint-test",
+      "enforcement": [
+        "source-test"
+      ],
+      "implemented": true
+    },
+    {
+      "set": "rust",
+      "id": "DCA-RS-012",
+      "title": "A store does not hand out a value and take it back",
+      "rationale": "A state that is loaded, changed and written back as a whole has a lifecycle, and the rules over it must hold on every write. Behind a store it has neither: no root checks a change, no version refuses a stale write, and the port is a repository without its aggregate. Append records and read them as a collection, hand a projection the facts it is built from, keep a cache behind a plain output port - or model the root and its repository.",
+      "selects": "Every trait with the Store role, the methods of the workspace traits it extends included; by signature, never by method name. A value is one struct or enum of the workspace, without the Id, DomainEvent, IntegrationEvent or port-failure role, read out of futures, Result, Option, Box, Arc and tuples; a collection of values is not one value.",
+      "checks": "No store has one method that returns a value T and another that takes a T (owned or borrowed, alone or in an Option or a tuple) and answers nothing but () or T. Appending one entry to a store that reads collections passes, as does a query by example that answers something else. Not seen: a write that answers a bool or an outcome type, a state taken apart into several parameters, a collection read and written whole, read and write split over two traits neither of which extends the other, and a generic or associated type. A cache or a handle that is meant to pass back has no place in the signature to say so: it is a plain output port.",
       "implementation": "rust",
       "status": "enforced",
       "maturity": "experimental",

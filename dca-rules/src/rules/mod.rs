@@ -229,6 +229,8 @@ define_rules! { $;
     dca_rs_008 => "DCA-RS-008" => rust::rs_008,
     dca_rs_009 => "DCA-RS-009" => rust::rs_009,
     dca_rs_010 => "DCA-RS-010" => rust::rs_010,
+    dca_rs_011 => "DCA-RS-011" => rust::rs_011,
+    dca_rs_012 => "DCA-RS-012" => rust::rs_012,
 }
 
 // --- shared helpers -------------------------------------------------------------------------------
