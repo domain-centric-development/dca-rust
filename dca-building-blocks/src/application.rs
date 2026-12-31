@@ -199,8 +199,10 @@ fn undo_refusal<R: ClosedResult, E>(outcome: Result<R, E>) -> Result<R, Undone<R
 /// with. Its one form: each port is a generic associated type (`type Things<'a> where Self: 'a`)
 /// and its accessor hands out `Self::Things<'_>`, a port that borrows the unit - so a store's
 /// adapter hands out a type of its own over the transaction's connection, and an adapter that owns
-/// its ports hands out `&'a mut` to one (a `&mut` to a port is the port). The outbox is the event
-/// publisher's, never the unit's:
+/// its ports hands out `&'a mut` to one (a `&mut` to a port is the port). An adapter that keeps no
+/// state between calls - files, a client - implements the port for `&Adapter` and hands out `&'a` to
+/// the one adapter, shared by every open transaction. The outbox is the event publisher's, never the
+/// unit's:
 ///
 /// ```
 /// use dca_building_blocks::application::TransactionUnit;
@@ -681,5 +683,139 @@ mod tests {
         };
         let outcome = block_on(assert_send(use_case.execute::<Counter>(3)));
         assert_eq!(outcome.ok(), Some(6));
+    }
+
+    /// An adapter without state between calls implements its port for `&Adapter`: every transaction's
+    /// unit shares the one adapter, and two transactions are open at the same time. That the unit's
+    /// port may be `&'a Files` is the compiler's assertion.
+    #[test]
+    fn a_unit_lends_one_shared_adapter_to_concurrent_transactions() {
+        use crate::ddd::tactical::Value;
+        use crate::ddd::tactical::{AggregateRoot, DomainEvent, Entity, EventId, Id, Timestamp};
+        use crate::hexagonal::port_out::{OutputPort, Repository};
+        use std::sync::Arc;
+
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        struct ThingId(u8);
+        impl Value for ThingId {}
+        impl Id for ThingId {}
+        #[derive(Debug, Clone)]
+        struct ThingKept;
+        impl DomainEvent for ThingKept {
+            fn event_id(&self) -> EventId {
+                unreachable!("the test records no event")
+            }
+            fn occurred_on(&self) -> Timestamp {
+                unreachable!("the test records no event")
+            }
+        }
+        struct Thing(ThingId);
+        impl Entity for Thing {
+            type Id = ThingId;
+            fn id(&self) -> &ThingId {
+                &self.0
+            }
+        }
+        impl AggregateRoot for Thing {
+            type Event = ThingKept;
+            fn domain_events(&self) -> &[ThingKept] {
+                &[]
+            }
+            fn take_domain_events(&mut self) -> Vec<ThingKept> {
+                vec![]
+            }
+        }
+
+        /// Neither `Clone` nor locked as a whole; every save waits once, so the transactions overlap.
+        #[derive(Default)]
+        struct Files {
+            log: Mutex<Vec<(&'static str, u8)>>,
+        }
+        impl OutputPort for &Files {}
+        impl Repository<Thing> for &Files {
+            async fn find_by_id(&mut self, _: &ThingId) -> Result<Option<Thing>, PortError> {
+                Ok(None)
+            }
+            async fn save(&mut self, thing: &Thing) -> Result<(), PortError> {
+                self.log.lock().unwrap().push(("begun", thing.0.0));
+                let mut waited = false;
+                std::future::poll_fn(|_| {
+                    if std::mem::replace(&mut waited, true) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+                self.log.lock().unwrap().push(("kept", thing.0.0));
+                Ok(())
+            }
+            async fn delete_by_id(&mut self, _: &ThingId) -> Result<(), PortError> {
+                Ok(())
+            }
+        }
+
+        trait KeepThingUnit: TransactionUnit + Send {
+            type Things<'a>: Repository<Thing> + Send
+            where
+                Self: 'a;
+            fn things(&mut self) -> Self::Things<'_>;
+        }
+        struct FilesUnit {
+            things: Arc<Files>,
+        }
+        impl TransactionUnit for FilesUnit {}
+        impl KeepThingUnit for FilesUnit {
+            type Things<'a> = &'a Files;
+            fn things(&mut self) -> &Files {
+                &self.things
+            }
+        }
+        struct FilesTransactions {
+            things: Arc<Files>,
+        }
+        impl TransactionBoundary<FilesUnit> for FilesTransactions {
+            async fn in_transaction<'scope, T, E, F>(&self, work: F) -> Result<T, E>
+            where
+                T: Send + 'scope,
+                E: Send + From<PortError> + 'scope,
+                F: for<'unit> FnOnce(
+                        &'unit mut FilesUnit,
+                    )
+                        -> ScopedBoxFuture<'scope, 'unit, Result<T, E>>
+                    + Send
+                    + 'scope,
+            {
+                let mut unit = FilesUnit {
+                    things: Arc::clone(&self.things),
+                };
+                work(&mut unit).await
+            }
+        }
+
+        fn keep<U: KeepThingUnit>(
+            transactions: &(impl TransactionBoundary<U> + Sync),
+            id: u8,
+        ) -> impl Future<Output = Result<(), PortError>> + Send {
+            transactions.in_transaction(move |unit| {
+                async move { unit.things().save(&Thing(ThingId(id))).await }.scope_boxed()
+            })
+        }
+
+        let things = Arc::new(Files::default());
+        let transactions = FilesTransactions {
+            things: Arc::clone(&things),
+        };
+        let mut first = std::pin::pin!(keep(&transactions, 1));
+        let mut second = std::pin::pin!(keep(&transactions, 2));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        block_on(second).unwrap();
+        block_on(first).unwrap();
+        assert_eq!(
+            *things.log.lock().unwrap(),
+            [("begun", 1), ("begun", 2), ("kept", 2), ("kept", 1)]
+        );
     }
 }

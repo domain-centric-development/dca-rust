@@ -13,10 +13,12 @@ mod thing_repository;
 mod thing_events;
 mod things_view;
 mod part_catalog;
+mod shared_things;
 pub use thing_repository::*;
 pub use thing_events::*;
 pub use things_view::*;
 pub use part_catalog::*;
+pub use shared_things::*;
 
 
 /// The unit adding a part works with: the in-memory things and the events of the transaction.
@@ -51,6 +53,21 @@ impl RemoveThingUnit for InMemoryRemoveThingUnit {
     type Things<'a> = InMemoryThings<'a>;
     fn things(&mut self) -> InMemoryThings<'_> {
         InMemoryThings { things: &mut self.things }
+    }
+}
+
+/// The unit removing a thing works with over an adapter without state between calls: it shares the
+/// one adapter with every other open transaction (DCA-RS-009).
+pub struct SharedRemoveThingUnit {
+    pub things: std::sync::Arc<SharedThings>,
+}
+
+impl TransactionUnit for SharedRemoveThingUnit {}
+
+impl RemoveThingUnit for SharedRemoveThingUnit {
+    type Things<'a> = &'a SharedThings;
+    fn things(&mut self) -> &SharedThings {
+        &self.things
     }
 }
 

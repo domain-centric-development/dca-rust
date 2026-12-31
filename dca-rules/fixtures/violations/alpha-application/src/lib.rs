@@ -613,6 +613,96 @@ pub mod per_call {
     }
 }
 
+/// DCA-RS-009: a use case that holds its ports as fields and copies the adapter behind one for every
+/// call - as a method, through the trait, through a local, out of a container. A copied handle, a
+/// copied value and the copy of what a port answers pass.
+pub mod copied_port {
+    use std::sync::Arc;
+
+    use dca_building_blocks::hexagonal::port_in::InputPort;
+    use dca_building_blocks::hexagonal::port_out::{OutputPort, Store};
+
+    use crate::per_call::Shelf;
+
+    pub trait Records: Store {
+        fn note(&mut self, text: &str);
+    }
+
+    pub trait Names: OutputPort {
+        fn name(&self) -> String;
+    }
+
+    #[derive(Clone)]
+    pub struct CopyCommand {
+        pub text: String,
+    }
+
+    pub struct CopyingUseCase<R, N, P> {
+        pub records: R,
+        pub names: N,
+        pub spare: Option<P>,
+        pub shelf: Shelf,
+    }
+
+    impl<R, N, P> InputPort for CopyingUseCase<R, N, P> {}
+
+    impl<R: Records + Clone, N: Names + Clone, P> CopyingUseCase<R, N, P>
+    where
+        P: Records + Clone,
+    {
+        pub fn method(&self) {
+            let write = move || self.records.clone().note("a"); // DCA-RS-009
+            write();
+        }
+
+        pub fn through_the_trait(&self) {
+            Clone::clone(&self.names).name(); // DCA-RS-009
+        }
+
+        pub fn through_a_local(&self) {
+            let records = &self.records;
+            records.clone().note("b"); // DCA-RS-009
+        }
+
+        pub fn out_of_a_container(&self) {
+            let _spare = self.spare.clone(); // DCA-RS-009
+        }
+
+        pub fn concrete(&self) {
+            let _shelf = (*self).shelf.clone(); // DCA-RS-009
+        }
+    }
+
+    pub struct SharingUseCase<R, N> {
+        pub records: Arc<R>,
+        pub names: N,
+        pub title: String,
+    }
+
+    impl<R, N> InputPort for SharingUseCase<R, N> {}
+
+    impl<R: Records, N: Names> SharingUseCase<R, N> {
+        pub fn run(&self, command: &CopyCommand) -> (Arc<R>, String) {
+            let _again = Arc::clone(&self.records);
+            let _command = command.clone();
+            let _name = self.names.name().clone();
+            let names = command.text.clone();
+            (self.records.clone(), self.title.clone() + &names.clone())
+        }
+    }
+
+    /// No use case: a plain type of the application, which this rule does not read.
+    pub struct Spares<R> {
+        pub records: R,
+    }
+
+    impl<R: Records + Clone> Spares<R> {
+        pub fn take(&self) -> R {
+            self.records.clone()
+        }
+    }
+}
+
 pub mod split_port {
     use alpha_domain::{CarrierId, KeeperId, Other, OtherId, Parcel, Parcels, Thing, ThingId};
     use dca_building_blocks::hexagonal::port_out::OutputPort;

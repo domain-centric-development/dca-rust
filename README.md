@@ -84,10 +84,13 @@ through `&mut self`: it holds the boundary and what answers through `&self` — 
 gateway, the port of a foreign system no transaction covers — and takes the repositories, stores and the publisher from
 its unit on every call, reads included. `execute(&self)` stays the only way in, and no method of the use case takes
 `&mut self` (DCA-USE-021). The use case is built once, in the composition root, and serves every call — never
-cloned or created per call (DCA-RS-009, experimental); so is every adapter. Per call there is only the transaction, and what its unit hands out
-is lent from the one adapter — `&'a mut` to it, or a thin view pairing it with the open transaction — never a new
-adapter. The work also borrows the
-use case itself — its clock, its id source, its domain services:
+cloned or created per call; so is every adapter, and a use case that clones itself or a port it holds, or builds an
+adapter, is reported (DCA-RS-009, experimental). Per call there is only the transaction, and what its unit hands out
+is lent from the one adapter, never a new adapter: over a pooled database a thin view that borrows the open
+transaction `&'a mut`; over an adapter that keeps no state between calls — files, a client — `&'a` to the adapter,
+the port implemented for `&Adapter`, so concurrent transactions neither copy it nor wait for it; `&'a mut` to an
+adapter the unit owns for the transaction. Cloning a shared handle (an `Arc`, a pool) copies no adapter. The work also borrows
+the use case itself — its clock, its id source, its domain services:
 
 ```rust
 use dca_building_blocks::application::{BoxFuture, ScopedFutureExt, TransactionBoundary, TransactionUnit};

@@ -391,11 +391,70 @@ const PORT_ROLES: &[&str] = &[
     "DomainGateway",
 ];
 
-/// What a use case's method body does per call: copies itself, or names a path - a struct literal,
-/// a unit struct, a called function - whose resolution may be an adapter.
+/// Types that share what they point to: copying one copies no adapter.
+const HANDLES: &[&str] = &["Arc", "Rc", "Weak", "PhantomData"];
+
+/// Whether a value of the type owns a port's adapter, so that cloning it copies the adapter: the
+/// type carries a port role, a generic parameter is bound by one, or a container (`Option<P>`, a
+/// tuple) holds such a type. A reference or an `Arc` shares the adapter and owns none.
+fn owns_a_port(ws: &Workspace, m: usize, ty: &syn::Type, generics: &[&syn::Generics]) -> bool {
+    let owns = |ty: &syn::Type| owns_a_port(ws, m, ty, generics);
+    match ty {
+        syn::Type::Paren(p) => owns(&p.elem),
+        syn::Type::Group(g) => owns(&g.elem),
+        syn::Type::Array(a) => owns(&a.elem),
+        syn::Type::Tuple(t) => t.elems.iter().any(owns),
+        syn::Type::Path(p) => {
+            let name = match ws.resolve_path(m, &p.path) {
+                Some(Target::External { path, .. }) => path.last().cloned(),
+                Some(_) => None,
+                None => p.path.segments.last().map(|s| s.ident.to_string()),
+            };
+            if name.is_some_and(|n| HANDLES.contains(&n.as_str())) {
+                return false;
+            }
+            let mut head = p.clone();
+            let mut arguments = vec![];
+            for segment in &mut head.path.segments {
+                if let syn::PathArguments::AngleBracketed(a) =
+                    std::mem::replace(&mut segment.arguments, syn::PathArguments::None)
+                {
+                    arguments.extend(a.args);
+                }
+            }
+            ws.type_targets(m, &syn::Type::Path(head), generics)
+                .iter()
+                .any(|t| PORT_ROLES.iter().any(|r| target_has_role(ws, t, r)))
+                || arguments
+                    .iter()
+                    .any(|a| matches!(a, syn::GenericArgument::Type(t) if owns(t)))
+        }
+        _ => false,
+    }
+}
+
+/// The field of `self` an expression names, itself or through a local bound to it. A call on the
+/// field is another value and names none.
+fn named_field(e: &syn::Expr, locals: &super::Aliases) -> Option<String> {
+    match e {
+        syn::Expr::Field(f) if is_self(&f.base) => Some(match &f.member {
+            syn::Member::Named(i) => i.to_string(),
+            syn::Member::Unnamed(i) => i.index.to_string(),
+        }),
+        syn::Expr::Reference(r) => named_field(&r.expr, locals),
+        syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => named_field(&u.expr, locals),
+        syn::Expr::Paren(p) => named_field(&p.expr, locals),
+        _ => locals.of(e).map(str::to_string),
+    }
+}
+
+/// What a use case's method body does per call: copies itself or something it holds, or names a
+/// path - a struct literal, a unit struct, a called function - whose resolution may be an adapter.
 #[derive(Default)]
 struct PerCall {
+    locals: super::Aliases,
     clones: Vec<usize>,
+    field_clones: Vec<(String, usize)>,
     built: Vec<(syn::Path, usize)>,
 }
 
@@ -409,10 +468,21 @@ fn is_self(e: &syn::Expr) -> bool {
     }
 }
 
+impl PerCall {
+    /// Notes a clone of `e` when it is the use case or a field of it.
+    fn cloned(&mut self, e: &syn::Expr, line: usize) {
+        if is_self(e) {
+            self.clones.push(line);
+        } else if let Some(field) = named_field(e, &self.locals) {
+            self.field_clones.push((field, line));
+        }
+    }
+}
+
 impl<'ast> syn::visit::Visit<'ast> for PerCall {
     fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
-        if e.method == "clone" && e.args.is_empty() && is_self(&e.receiver) {
-            self.clones.push(e.method.span().start().line);
+        if e.method == "clone" && e.args.is_empty() {
+            self.cloned(&e.receiver, e.method.span().start().line);
         }
         syn::visit::visit_expr_method_call(self, e);
     }
@@ -422,10 +492,9 @@ impl<'ast> syn::visit::Visit<'ast> for PerCall {
             let last = p.path.segments.last().map(|s| s.ident.to_string());
             if last.as_deref() == Some("clone")
                 && p.path.segments.len() > 1
-                && e.args.first().is_some_and(is_self)
+                && let Some(copied) = e.args.first()
             {
-                self.clones
-                    .push(p.path.segments[0].ident.span().start().line);
+                self.cloned(copied, p.path.segments[0].ident.span().start().line);
             }
             self.built
                 .push((p.path.clone(), p.path.segments[0].ident.span().start().line));
@@ -477,8 +546,9 @@ fn built_adapter(ws: &Workspace, m: usize, path: &syn::Path) -> Option<usize> {
 }
 
 /// DCA-RS-009: a use case is built once and serves every call. No method of it copies the use case
-/// (`self.clone()`, `Clone::clone(self)`) or builds an adapter or another implementation behind a
-/// port itself; it receives them at construction or from its unit.
+/// (`self.clone()`, `Clone::clone(self)`) or a port it holds (`self.things.clone()`), or builds an
+/// adapter or another implementation behind a port itself; it receives them at construction or from
+/// its unit.
 pub(super) fn rs_009(ws: &Workspace) -> Vec<Violation> {
     let mut out = vec![];
     for d in ws.types_with_role("InputPort") {
@@ -486,15 +556,33 @@ pub(super) fn rs_009(ws: &Workspace) -> Vec<Violation> {
             continue;
         }
         let name = ws.decl_name(d).to_string();
+        let generics = super::type_and_impl_generics(ws, d);
+        let ports: BTreeSet<String> = ws
+            .fields(d)
+            .into_iter()
+            .filter(|f| owns_a_port(ws, ws.decls[d].module, f.ty, &generics))
+            .map(|f| f.name)
+            .collect();
         for method in ws.methods(d) {
             let Some(block) = method.block else { continue };
-            let mut v = PerCall::default();
+            let mut v = PerCall {
+                locals: super::aliases(block, &mut |e, locals| named_field(e, locals)),
+                ..PerCall::default()
+            };
             syn::visit::Visit::visit_block(&mut v, block);
             for line in v.clones {
                 out.push(at_line(ws, "DCA-RS-009", method.module, &format!("{name}::{}", method.name), line, format!(
                     "use case `{name}` copies itself per call in `{}`; a use case is built once and serves every call - what a call needs comes from its unit",
                     method.name
                 )));
+            }
+            for (field, line) in v.field_clones {
+                if ports.contains(&field) {
+                    out.push(at_line(ws, "DCA-RS-009", method.module, &format!("{name}::{}", method.name), line, format!(
+                        "use case `{name}` clones the port in its field `{field}` in `{}`; an adapter is built once and shared - take a port that needs `&mut self` from the transaction's unit, and call one that answers through `&self` in place",
+                        method.name
+                    )));
+                }
             }
             let mut seen = std::collections::BTreeSet::new();
             for (path, line) in v.built {

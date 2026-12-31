@@ -154,6 +154,32 @@ fn a_use_case_copied_per_call_or_building_an_adapter_is_reported() {
     assert!(matches!(run(&ws, "DCA-RS-009"), Outcome::NotSwitchedOn));
 }
 
+/// DCA-RS-009: a use case that clones a port it holds is reported once per clone, whichever way the
+/// clone is written; a cloned handle, value, command or answer of a port is not, nor a clone outside
+/// a use case.
+#[test]
+fn a_use_case_cloning_a_port_it_holds_is_reported() {
+    let found: Vec<String> = violations(&fixture("violations"), "DCA-RS-009")
+        .into_iter()
+        .filter(|v| v.contains("copied_port"))
+        .collect();
+    for (method, field) in [
+        ("method", "records"),
+        ("through_the_trait", "names"),
+        ("through_a_local", "records"),
+        ("out_of_a_container", "spare"),
+        ("concrete", "shelf"),
+    ] {
+        assert!(
+            found.iter().any(|v| v.contains(&format!(
+                "`CopyingUseCase` clones the port in its field `{field}` in `{method}`"
+            ))),
+            "{method}: {found:?}"
+        );
+    }
+    assert_eq!(found.len(), 5, "{found:?}");
+}
+
 /// DCA-HEX-022: the port whose methods fall into two groups sharing no domain type is reported
 /// with each group's methods and the types that hold it; the method naming no domain type is in no
 /// group; a repository over one aggregate, a port with an untyped method, a one-method port and a
